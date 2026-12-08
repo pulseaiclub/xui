@@ -200,6 +200,13 @@ func (l *Loop) handle(ev input.Event) {
 	case input.CapEvent:
 		l.vx.applyCap(e)
 		return
+	case input.ClipEvent:
+		// Reassembled and correlated by the clipboard client; it posts the
+		// resulting KittyPasteEvent itself.
+		if l.vx.clip != nil {
+			l.vx.clip.handleClip(e, l.Post)
+		}
+		return
 	default:
 		l.Post(e)
 	}

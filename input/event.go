@@ -149,6 +149,53 @@ type CapEvent struct {
 
 func (CapEvent) isEvent() {}
 
+// KittyPasteEvent is a paste fetched over the kitty clipboard protocol
+// (paste-events mode 5522). It is deliberately distinct from PasteEvent so
+// apps can tell protocol-delivered pastes — image-capable, read via a
+// pw-authorized OSC 5522 request — from bracketed paste. Image pastes
+// carry Data with an image MIME; text pastes carry Text.
+type KittyPasteEvent struct {
+	MIME string // e.g. "image/png" or "text/plain"
+	Data []byte // raw image bytes; nil for text pastes
+	Text string // decoded text; "" for image pastes
+}
+
+// IsImage reports whether the paste carries image bytes in Data.
+func (e KittyPasteEvent) IsImage() bool { return len(e.Data) > 0 }
+
+func (KittyPasteEvent) isEvent() {}
+
+// ClipEvent is one decoded OSC 5522 clipboard packet (not delivered to apps).
+//
+// The kitty clipboard protocol talks in packet chains — a paste event is
+// OK → DATA (MIME listing) → DONE, a read response is OK → DATA… → DONE —
+// so packets are surfaced raw and the engine's clipboard client reassembles
+// and correlates them (loop.go handle, like CapEvent).
+type ClipEvent struct {
+	Kind    ClipKind
+	Status  string // error code on ClipErr (ENOSYS / EPERM / EBUSY)
+	MIME    string // decoded mime field ("." marks the paste-event listing)
+	Data    []byte // decoded payload of a DATA packet
+	ID      string // multiplexer echo of our id field ("" when unsolicited)
+	PW      string // decoded one-time paste token ("" when absent)
+	Primary bool   // loc=primary: paste came from the primary selection
+}
+
+func (ClipEvent) isEvent() {}
+
+// ClipKind classifies OSC 5522 packets.
+type ClipKind int
+
+const (
+	ClipOK ClipKind = iota
+	ClipData
+	ClipDone
+	// ClipErr carries a refused read: ENOSYS (type unavailable), EPERM
+	// (permission denied) or EBUSY (multiplexer contention). Without it a
+	// failed read would hang until timeout.
+	ClipErr
+)
+
 // CapKind classifies capability responses.
 type CapKind int
 

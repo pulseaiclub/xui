@@ -49,15 +49,18 @@ type (
 	MouseEvent  = input.MouseEvent
 	ResizeEvent = input.ResizeEvent
 	PasteEvent  = input.PasteEvent
-	FocusEvent  = input.FocusEvent
-	CapEvent    = input.CapEvent
-	TickEvent   = input.TickEvent
-	Modifiers   = input.Modifiers
-	KeyCode     = input.KeyCode
-	MouseButton = input.MouseButton
-	MouseAction = input.MouseAction
-	CapKind     = input.CapKind
-	Parser      = input.Parser
+	// KittyPasteEvent is a paste fetched via kitty paste-events mode (5522);
+	// images carry Data, text carries Text. See Options.KittyPasteEvents.
+	KittyPasteEvent = input.KittyPasteEvent
+	FocusEvent      = input.FocusEvent
+	CapEvent        = input.CapEvent
+	TickEvent       = input.TickEvent
+	Modifiers       = input.Modifiers
+	KeyCode         = input.KeyCode
+	MouseButton     = input.MouseButton
+	MouseAction     = input.MouseAction
+	CapKind         = input.CapKind
+	Parser          = input.Parser
 )
 
 // Re-exported constructors / helpers.

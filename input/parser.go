@@ -2,6 +2,7 @@ package input
 
 import (
 	"bytes"
+	"encoding/base64"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -10,7 +11,14 @@ import (
 var (
 	bracketedPasteStart = []byte("\x1b[200~")
 	bracketedPasteEnd   = []byte("\x1b[201~")
+	// osc5522Prefix heads a kitty clipboard protocol packet.
+	osc5522Prefix = []byte("\x1b]5522;")
 )
+
+// maxClipPacket bounds one assembling OSC 5522 packet. A legal DATA packet
+// carries at most 4096 bytes before base64 (~5.5 KiB encoded) plus metadata;
+// 64 KiB leaves room and still drops unterminated garbage.
+const maxClipPacket = 64 << 10
 
 // Parser converts raw TTY bytes into Events.
 type Parser struct {
@@ -52,9 +60,19 @@ func (p *Parser) Feed(data []byte) []Event {
 			events = append(events, ev)
 		}
 	}
-	// Cap buffer growth on garbage (not while assembling a paste).
+	// Cap buffer growth on garbage (not while assembling a paste or a
+	// kitty clipboard packet: one DATA chunk is 4096 bytes before base64,
+	// so a single legal packet exceeds the garbage bound).
 	if !p.inPaste && len(p.buf) > 4096 {
-		p.buf = p.buf[len(p.buf)-1024:]
+		if bytes.HasPrefix(p.buf, osc5522Prefix) {
+			// Let real 5522 packets assemble; anything past a legal
+			// packet size is a stream that lost its terminator — drop it.
+			if len(p.buf) > maxClipPacket {
+				p.buf = p.buf[:0]
+			}
+		} else {
+			p.buf = p.buf[len(p.buf)-1024:]
+		}
 	}
 	if p.inPaste && len(p.pasteBuf) > 1<<20 {
 		// Bound paste size; force-end to avoid unbounded growth.
@@ -265,13 +283,114 @@ func parseAPC(b []byte) (int, Event, bool) {
 func parseOSC(b []byte) (int, Event, bool) {
 	for i := 2; i < len(b); i++ {
 		if b[i] == 0x07 {
-			return i + 1, nil, true
+			return i + 1, dispatchOSC(b[2:i]), true
 		}
 		if b[i] == 0x1b && i+1 < len(b) && b[i+1] == '\\' {
-			return i + 2, nil, true
+			return i + 2, dispatchOSC(b[2:i]), true
 		}
 	}
 	return 0, nil, false
+}
+
+// dispatchOSC decodes the body of a complete OSC. Only kitty clipboard
+// packets (OSC 5522) become events; every other OSC is swallowed. Metadata
+// is a colon-separated key=value list, payload a strict-base64 value —
+// malformed packets are ignored, per the read-reply rules of the spec.
+func dispatchOSC(body []byte) Event {
+	const head = "5522;"
+	if !bytes.HasPrefix(body, []byte(head)) {
+		return nil
+	}
+	meta := body[len(head):]
+	var payload []byte
+	if i := bytes.IndexByte(meta, ';'); i >= 0 {
+		payload = meta[i+1:]
+		meta = meta[:i]
+	}
+	var ev ClipEvent
+	typ, status := "", ""
+	for _, field := range strings.Split(string(meta), ":") {
+		key, val := field, ""
+		if i := strings.IndexByte(field, '='); i >= 0 {
+			key, val = field[:i], field[i+1:]
+		}
+		switch key {
+		case "type":
+			typ = val
+		case "status":
+			status = val
+		case "mime":
+			s, ok := decodeClipB64(val)
+			if !ok {
+				return nil
+			}
+			ev.MIME = s
+		case "pw":
+			s, ok := decodeClipB64(val)
+			if !ok {
+				return nil
+			}
+			ev.PW = s
+		case "id":
+			ev.ID = sanitizeClipID(val)
+		case "loc":
+			ev.Primary = val == "primary"
+		}
+	}
+	// Write packets are terminal-bound; only read replies concern us.
+	if typ != "read" {
+		return nil
+	}
+	switch status {
+	case "OK":
+		ev.Kind = ClipOK
+	case "DATA":
+		ev.Kind = ClipData
+		data, ok := decodeClipB64Bytes(string(payload))
+		if !ok {
+			return nil
+		}
+		ev.Data = data
+	case "DONE":
+		ev.Kind = ClipDone
+	case "":
+		return nil
+	default:
+		// ENOSYS / EPERM / EBUSY, or a status this parser does not know —
+		// surface it so a read can fail instead of hanging.
+		ev.Kind = ClipErr
+		ev.Status = status
+	}
+	return ev
+}
+
+// decodeClipB64 decodes a base64 metadata value (mime, pw).
+func decodeClipB64(s string) (string, bool) {
+	b, ok := decodeClipB64Bytes(s)
+	return string(b), ok
+}
+
+// decodeClipB64Bytes uses strict decoding: the spec forbids whitespace and
+// requires canonical padding, so corrupted data must not silently pass.
+func decodeClipB64Bytes(s string) ([]byte, bool) {
+	b, err := base64.StdEncoding.Strict().DecodeString(s)
+	if err != nil {
+		return nil, false
+	}
+	return b, true
+}
+
+// sanitizeClipID filters an id echo to the characters the spec allows on
+// the wire ([a-zA-Z0-9-_+.]).
+func sanitizeClipID(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			r == '-', r == '_', r == '+', r == '.':
+			return r
+		}
+		return -1
+	}, s)
 }
 
 func parseSS3(b []byte) (int, Event, bool) {

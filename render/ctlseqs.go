@@ -28,6 +28,15 @@ const (
 	SeqBracketedPasteSet   = CSI + "?2004h"
 	SeqBracketedPasteReset = CSI + "?2004l"
 
+	// Paste events (kitty clipboard ancillary spec, private mode 5522).
+	// When set, the terminal answers every user paste action with an
+	// unsolicited OSC 5522 MIME-type listing (plus a one-time pw token)
+	// instead of a bracketed paste, so images can be pulled via OSC 5522
+	// read requests. Terminals that support 5522 MUST NOT send both it and
+	// 2004 for the same paste; 5522 wins. Requires kitty >= 0.44.1.
+	SeqKittyPasteEventsSet   = CSI + "?5522h"
+	SeqKittyPasteEventsReset = CSI + "?5522l"
+
 	SeqUnicodeSet   = CSI + "?2027h"
 	SeqUnicodeReset = CSI + "?2027l"
 
@@ -47,6 +56,10 @@ const (
 	SeqKittyKBQuery  = CSI + "?u"
 	SeqDECRQMSync    = CSI + "?2026$p"
 	SeqDECRQMUnicode = CSI + "?2027$p"
+	// DECRQM probe for paste events (mode 5522). A terminal that implements
+	// the protocol replies CSI ? 5522 ; Ps $ y — Ps 0 or 4 mean unsupported,
+	// 1/2/3 mean supported (2 = set-able but currently reset).
+	SeqDECRQMKittyPasteEvents = CSI + "?5522$p"
 
 	// Kitty graphics protocol query (APC). A terminal that understands it
 	// replies with ESC _ G i=1;OK ESC \, detected as CapKittyGraphics.
