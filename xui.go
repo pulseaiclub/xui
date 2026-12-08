@@ -19,6 +19,14 @@ import (
 type Options struct {
 	Mouse          bool
 	BracketedPaste bool
+	// KittyPasteEvents opts in to the kitty paste-events mode (private mode
+	// 5522). When the terminal supports it, user paste actions arrive as
+	// OSC 5522 MIME listings and the clipboard content is fetched
+	// automatically, surfacing as KittyPasteEvent (images and text alike).
+	// Terminals without 5522 fall back to BracketedPaste. Requires
+	// kitty >= 0.44.1.
+	KittyPasteEvents bool
+
 	// EscDelay is how long a lone ESC waits for the rest of an escape sequence
 	// before it is delivered as the Escape key. Zero uses DefaultEscDelay;
 	// negative disables the timeout, leaving a bare Esc buffered until the next
@@ -37,7 +45,13 @@ type XUI struct {
 
 	altScreen   bool
 	kittyPushed bool
-	mu          sync.Mutex
+	// kittyPasteEvents is true while mode 5522 is on; Close resets it.
+	kittyPasteEvents bool
+
+	// clip assembles kitty clipboard packets and runs read requests.
+	clip *clipClient
+
+	mu sync.Mutex
 
 	// colorForced is true when the user set a hard color ceiling
 	// (FORCE_COLOR numeric / NO_COLOR / TERM=dumb / SetColorLevel).
@@ -77,6 +91,8 @@ func New(opts Options) (*XUI, error) {
 		stopWinch: make(chan struct{}),
 	}
 	vx.caps.ColorLevel, vx.colorForced = detectColorLevel()
+	vx.clip = newClipClient(vx)
+	vx.clip.start()
 	vx.renderer.UpdateCaps(vx.caps)
 	return vx, nil
 }
@@ -90,6 +106,11 @@ func (vx *XUI) Close() error {
 	if vx.opts.Mouse {
 		b.WriteString(render.SeqMouseReset)
 	}
+	if vx.kittyPasteEvents {
+		b.WriteString(render.SeqKittyPasteEventsReset)
+		vx.kittyPasteEvents = false
+	}
+
 	if vx.opts.BracketedPaste {
 		b.WriteString(render.SeqBracketedPasteReset)
 	}
@@ -173,6 +194,17 @@ func (vx *XUI) EnableBracketedPaste() error {
 	return err
 }
 
+// EnableKittyPasteEvents turns on the kitty paste-events mode (5522), which
+// replaces bracketed paste for user paste actions: the terminal then sends
+// OSC 5522 MIME listings the engine turns into KittyPasteEvent.
+func (vx *XUI) EnableKittyPasteEvents() error {
+	vx.mu.Lock()
+	vx.kittyPasteEvents = true
+	vx.mu.Unlock()
+	_, err := vx.tty.Write([]byte(render.SeqKittyPasteEventsSet))
+	return err
+}
+
 // QueryTerminal sends capability probes and waits up to timeout for DA1.
 func (vx *XUI) QueryTerminal(timeout time.Duration) {
 	// Probe features first, Primary DA last so its reply arrives after
@@ -183,6 +215,8 @@ func (vx *XUI) QueryTerminal(timeout time.Duration) {
 		render.SeqSixelQuery +
 		render.SeqDECRQMSync +
 		render.SeqDECRQMUnicode +
+		render.SeqDECRQMKittyPasteEvents +
+
 		render.SeqPrimaryDA
 	_, _ = vx.tty.Write([]byte(queries))
 
@@ -231,7 +265,13 @@ func (vx *XUI) enableDetectedFeatures() {
 	if vx.opts.Mouse {
 		_ = vx.EnableMouse()
 	}
-	if vx.opts.BracketedPaste {
+	// Mode 5522 replaces bracketed paste: a 5522-capable terminal must not
+	// send both for one paste, and the app-level text path is served by the
+	// clipboard read instead. Only 2004 stays for terminals without 5522.
+	if vx.opts.KittyPasteEvents && vx.caps.KittyPasteEvents {
+		_ = vx.EnableKittyPasteEvents()
+
+	} else if vx.opts.BracketedPaste {
 		_ = vx.EnableBracketedPaste()
 	}
 }
@@ -268,6 +308,9 @@ func (vx *XUI) applyCap(e input.CapEvent) {
 			vx.caps.SyncOutput = true
 		case "\x1b[?2027;1$y", "\x1b[?2027;2$y":
 			vx.caps.Unicode = true
+		case "\x1b[?5522;1$y", "\x1b[?5522;2$y", "\x1b[?5522;3$y":
+			vx.caps.KittyPasteEvents = true
+
 		}
 	case input.CapKittyGraphics:
 		vx.caps.KittyGraphics = true

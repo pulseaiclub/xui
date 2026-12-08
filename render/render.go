@@ -32,6 +32,12 @@ type Caps struct {
 	Unicode       bool
 	InBandResize  bool
 
+	// KittyPasteEvents is true when the terminal supports the kitty
+	// paste-events private mode 5522 (DECRQM CSI ? 5522 $ p answered with
+	// Ps 1/2/3). When enabled with CSI ? 5522 h, user paste actions arrive
+	// as unsolicited OSC 5522 MIME-type listings instead of bracketed paste.
+	KittyPasteEvents bool
+
 	// KittyGraphics is true when the terminal speaks the kitty graphics
 	// protocol (APC ESC _ G ... ESC \) ; Sixel when it reports
 	// XTSMGRAPHICS support. Both need a known pixel size to be usable.

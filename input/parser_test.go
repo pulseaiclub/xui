@@ -1,6 +1,9 @@
 package input
 
-import "testing"
+import (
+	"encoding/base64"
+	"testing"
+)
 
 func TestParserSimpleKey(t *testing.T) {
 	p := NewParser()
@@ -405,5 +408,121 @@ func TestParserDoubleEscLeavesOnePending(t *testing.T) {
 	evs = p.FlushEsc()
 	if len(evs) != 1 || evs[0].(KeyEvent).Code != KeyEscape {
 		t.Fatalf("got %#v", evs)
+	}
+}
+
+// A kitty paste event is the unsolicited listing chain: OK with a pw token,
+// DATA whose mime field is "." carrying the b64 MIME list, DONE.
+func TestParserClipPasteListing(t *testing.T) {
+	chain := "\x1b]5522;type=read:status=OK:pw=c2VjcmV0MTIz\x1b\\" +
+		"\x1b]5522;type=read:status=DATA:mime=Lg==;dGV4dC9wbGFpbiBpbWFnZS9wbmc=\x1b\\" +
+		"\x1b]5522;type=read:status=DONE:pw=c2VjcmV0MTIz\x1b\\"
+	evs := NewParser().Feed([]byte(chain))
+	if len(evs) != 3 {
+		t.Fatalf("got %d events: %#v", len(evs), evs)
+	}
+	ok := evs[0].(ClipEvent)
+	if ok.Kind != ClipOK || ok.PW != "secret123" || ok.MIME != "" || ok.Data != nil {
+		t.Fatalf("OK packet: %#v", ok)
+	}
+	list := evs[1].(ClipEvent)
+	// pw is only mandatory on OK; DATA/DONE MAY repeat it.
+	if list.Kind != ClipData || list.MIME != "." ||
+		string(list.Data) != "text/plain image/png" || list.PW != "" {
+		t.Fatalf("DATA packet: %#v", list)
+	}
+	done := evs[2].(ClipEvent)
+	if done.Kind != ClipDone || done.PW != "secret123" {
+		t.Fatalf("DONE packet: %#v", done)
+	}
+}
+
+// BEL terminates OSC too; primary selection and id echoes ride the metadata.
+func TestParserClipBELTerminatorPrimaryID(t *testing.T) {
+	evs := NewParser().Feed([]byte(
+		"\x1b]5522;type=read:status=OK:loc=primary:id=win7-a_1+b\x07"))
+	if len(evs) != 1 {
+		t.Fatalf("got %#v", evs)
+	}
+	ev := evs[0].(ClipEvent)
+	if ev.Kind != ClipOK || !ev.Primary || ev.ID != "win7-a_1+b" {
+		t.Fatalf("got %#v", ev)
+	}
+}
+
+// Read replies carry the requested bytes as DATA chunks.
+func TestParserClipDataChunk(t *testing.T) {
+	evs := NewParser().Feed([]byte(
+		"\x1b]5522;type=read:status=OK\x1b\\" +
+			"\x1b]5522;type=read:status=DATA:mime=aW1hZ2UvcG5n;aGVsbG8=\x1b\\" +
+			"\x1b]5522;type=read:status=DONE\x1b\\"))
+	if len(evs) != 3 {
+		t.Fatalf("got %d events: %#v", len(evs), evs)
+	}
+	chunk := evs[1].(ClipEvent)
+	if chunk.Kind != ClipData || chunk.MIME != "image/png" || string(chunk.Data) != "hello" {
+		t.Fatalf("chunk: %#v", chunk)
+	}
+}
+
+// A refused read surfaces as ClipErr instead of hanging the client.
+func TestParserClipErrorStatus(t *testing.T) {
+	for _, code := range []string{"ENOSYS", "EPERM", "EBUSY"} {
+		seq := "\x1b]5522;type=read:status=" + code + "\x1b\\"
+		evs := NewParser().Feed([]byte(seq))
+		if len(evs) != 1 {
+			t.Fatalf("%s: got %#v", code, evs)
+		}
+		ev := evs[0].(ClipEvent)
+		if ev.Kind != ClipErr || ev.Status != code {
+			t.Fatalf("%s: got %#v", code, ev)
+		}
+	}
+}
+
+// Everything that is not OSC 5522 stays swallowed: window title, OSC 52.
+func TestParserNonClipOSCSwallowed(t *testing.T) {
+	for _, seq := range []string{
+		"\x1b]0;window title\x07",
+		"\x1b]52;c;Y2xpY2s=\x1b\\",
+		"\x1b]5522;type=write\x1b\\",
+	} {
+		if evs := NewParser().Feed([]byte(seq)); len(evs) != 0 {
+			t.Fatalf("%q: got %#v", seq, evs)
+		}
+	}
+}
+
+// Strict base64: whitespace, control bytes or bad padding invalidate the
+// packet; an empty DATA payload stays legal (a zero-length chunk).
+func TestParserClipInvalidBase64Ignored(t *testing.T) {
+	for _, seq := range []string{
+		"\x1b]5522;type=read:status=DATA:mime=Lg==;aGV\x01sbG8=\x1b\\",
+		"\x1b]5522;type=read:status=DATA:mime=!!;aGVsbG8=\x1b\\",
+	} {
+		if evs := NewParser().Feed([]byte(seq)); len(evs) != 0 {
+			t.Fatalf("%q: got %#v", seq, evs)
+		}
+	}
+}
+
+// One DATA chunk of 4096 bytes encodes past the 4096-byte garbage bound;
+// assembling across Feed calls must not trim it (it starts with the 5522
+// prefix, which is exempt) and must decode losslessly.
+func TestParserClipLargeChunkAcrossFeeds(t *testing.T) {
+	raw := make([]byte, 4096)
+	for i := range raw {
+		raw[i] = byte(i % 251)
+	}
+	enc := base64.StdEncoding.EncodeToString(raw)
+	packet := []byte("\x1b]5522;type=read:status=DATA:mime=aW1hZ2UvcG5n;" + enc + "\x1b\\")
+	p := NewParser()
+	if evs := p.Feed(packet[:len(packet)/2]); len(evs) != 0 {
+		t.Fatalf("half: got %#v", evs)
+	}
+	if evs := p.Feed(packet[len(packet)/2:]); len(evs) != 1 {
+		t.Fatalf("tail: got %#v", evs)
+	} else if ev := evs[0].(ClipEvent); string(ev.Data) != string(raw) {
+		t.Fatalf("payload corrupted: %d bytes", len(ev.Data))
 	}
 }
