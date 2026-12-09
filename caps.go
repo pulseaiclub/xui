@@ -27,13 +27,13 @@ func detectColorLevel() (cell.ColorLevel, bool) {
 			return cell.ColorTrue, true
 		case "true":
 			// Enable color but let env hints (and later probes) raise the level.
-			return maxLevel(envColorHint(), cell.ColorBasic), false
+			return max(envColorHint(), cell.ColorBasic), false
 		default:
 			if n, err := strconv.Atoi(fc); err == nil {
-				return cell.ColorLevel(clampInt(n, 0, 3)), true
+				return cell.ColorLevel(max(min(n, 3), 0)), true
 			}
 			// Unrecognized value: enable color, do not hard-cap.
-			return maxLevel(envColorHint(), cell.ColorBasic), false
+			return max(envColorHint(), cell.ColorBasic), false
 		}
 	}
 	if _, ok := os.LookupEnv("NO_COLOR"); ok {
@@ -68,21 +68,4 @@ func envColorHint() cell.ColorLevel {
 		return cell.Color256
 	}
 	return cell.ColorBasic
-}
-
-func maxLevel(a, b cell.ColorLevel) cell.ColorLevel {
-	if a > b {
-		return a
-	}
-	return b
-}
-
-func clampInt(n, lo, hi int) int {
-	if n < lo {
-		return lo
-	}
-	if n > hi {
-		return hi
-	}
-	return n
 }

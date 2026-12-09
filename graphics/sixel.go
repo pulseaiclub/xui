@@ -78,18 +78,9 @@ func encodeSixel(img image.Image) []byte {
 
 // quantize6 maps 16-bit RGB channels to the 6×6×6 cube index (0..215).
 func quantize6(r16, g16, b16 uint32) int {
-	r := int(r16 * 6 / 0x10000)
-	g := int(g16 * 6 / 0x10000)
-	bl := int(b16 * 6 / 0x10000)
-	if r > 5 {
-		r = 5
-	}
-	if g > 5 {
-		g = 5
-	}
-	if bl > 5 {
-		bl = 5
-	}
+	r := min(int(r16*6/0x10000), 5)
+	g := min(int(g16*6/0x10000), 5)
+	bl := min(int(b16*6/0x10000), 5)
 	return r*36 + g*6 + bl
 }
 

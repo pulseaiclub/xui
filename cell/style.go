@@ -22,5 +22,3 @@ func (s Style) Equal(o Style) bool {
 		s.Strikethrough == o.Strikethrough &&
 		s.Reverse == o.Reverse
 }
-
-func (c Color) equal(o Color) bool { return c.Equal(o) }

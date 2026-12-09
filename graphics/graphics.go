@@ -35,7 +35,17 @@ type Placement struct {
 }
 
 func samePlacement(p1, p2 *Placement) bool {
-	return p1.ID == p2.ID && p1.Col == p2.Col && p1.Row == p2.Row && p1.W == p2.W && p1.H == p2.H
+	return keyOf(p1) == keyOf(p2)
+}
+
+type placementKey struct {
+	id       uint64
+	col, row int
+	w, h     int
+}
+
+func keyOf(p *Placement) placementKey {
+	return placementKey{p.ID, p.Col, p.Row, p.W, p.H}
 }
 
 // ReconcilePlacements deletes stale placements and writes new ones. With
@@ -49,33 +59,27 @@ func ReconcilePlacements(w io.Writer, last, next []*Placement, fullRefresh bool)
 		}
 		last = nil
 	}
-	for _, p1 := range last {
-		keep := false
-		for _, p2 := range next {
-			if samePlacement(p1, p2) {
-				keep = true
-				break
-			}
-		}
-		if !keep {
-			p1.DeleteFn(w)
+	lastKeys := make(map[placementKey]struct{}, len(last))
+	for _, p := range last {
+		lastKeys[keyOf(p)] = struct{}{}
+	}
+	nextKeys := make(map[placementKey]struct{}, len(next))
+	for _, p := range next {
+		nextKeys[keyOf(p)] = struct{}{}
+	}
+	for _, p := range last {
+		if _, keep := nextKeys[keyOf(p)]; !keep {
+			p.DeleteFn(w)
 		}
 	}
-	for _, p1 := range next {
-		keep := false
-		for _, p2 := range last {
-			if samePlacement(p1, p2) {
-				keep = true
-				break
-			}
-		}
-		if keep {
+	for _, p := range next {
+		if _, keep := lastKeys[keyOf(p)]; keep {
 			continue
 		}
 		// Graphics protocols place images at the cursor, so move first. The
 		// cell renderer repositions itself afterwards, so no desync.
-		fmt.Fprintf(w, "\x1b[%d;%dH", p1.Row+1, p1.Col+1)
-		p1.WriteTo(w)
+		fmt.Fprintf(w, "\x1b[%d;%dH", p.Row+1, p.Col+1)
+		p.WriteTo(w)
 	}
 	return next
 }

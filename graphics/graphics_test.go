@@ -96,3 +96,18 @@ func TestReconcileFullRefreshRedrawsAll(t *testing.T) {
 		t.Fatalf("baseline wrong: %v", got)
 	}
 }
+
+func TestReconcileMatchesDuplicatePlacementsByValue(t *testing.T) {
+	var buf bytes.Buffer
+	lastPlacement := &fakePlacement{id: 4, col: 1, row: 2, w: 3, h: 4}
+	nextPlacement := &fakePlacement{id: 4, col: 1, row: 2, w: 3, h: 4}
+	last := ReconcilePlacements(&buf, nil, []*Placement{lastPlacement.placement(), lastPlacement.placement()}, false)
+	buf.Reset()
+	ReconcilePlacements(&buf, last, []*Placement{nextPlacement.placement(), nextPlacement.placement()}, false)
+	if lastPlacement.writes != 2 || lastPlacement.deletes != 0 || nextPlacement.writes != 0 {
+		t.Fatalf("duplicate placement was not preserved: old writes=%d deletes=%d, new writes=%d", lastPlacement.writes, lastPlacement.deletes, nextPlacement.writes)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("duplicate placement frame wrote %q", buf.Bytes())
+	}
+}

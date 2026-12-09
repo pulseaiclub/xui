@@ -28,32 +28,18 @@ func (w Window) Origin() (x, y int) {
 
 // Child returns a clipped child window.
 func (w Window) Child(x, y, width, height int) Window {
-	if width < 0 {
-		width = 0
-	}
-	if height < 0 {
-		height = 0
-	}
+	width = max(width, 0)
+	height = max(height, 0)
 	if x < 0 {
-		width += x
+		width = max(width+x, 0)
 		x = 0
 	}
 	if y < 0 {
-		height += y
+		height = max(height+y, 0)
 		y = 0
 	}
-	if x+width > w.width {
-		width = w.width - x
-	}
-	if y+height > w.height {
-		height = w.height - y
-	}
-	if width < 0 {
-		width = 0
-	}
-	if height < 0 {
-		height = 0
-	}
+	width = max(min(width, w.width-x), 0)
+	height = max(min(height, w.height-y), 0)
 	return Window{
 		screen: w.screen,
 		x:      w.x + x,

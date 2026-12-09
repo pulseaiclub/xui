@@ -124,9 +124,9 @@ func (k *KittyImage) Resize(w, h int) {
 		return
 	}
 	img := resizeImage(k.img, w, h, cellPixW, cellPixH)
-	max := img.Bounds().Max
-	k.w = (max.X + cellPixW - 1) / cellPixW
-	k.h = (max.Y + cellPixH - 1) / cellPixH
+	bounds := img.Bounds()
+	k.w = (bounds.Dx() + cellPixW - 1) / cellPixW
+	k.h = (bounds.Dy() + cellPixH - 1) / cellPixH
 	k.uploaded = false
 
 	var pngBuf bytes.Buffer
@@ -202,9 +202,9 @@ func (s *Sixel) Resize(w, h int) {
 	}
 	s.cellPixW, s.cellPixH = cellPixW, cellPixH
 	img := resizeImage(s.img, w, h, cellPixW, cellPixH)
-	max := img.Bounds().Max
-	s.w = (max.X + cellPixW - 1) / cellPixW
-	s.h = (max.Y + cellPixH - 1) / cellPixH
+	bounds := img.Bounds()
+	s.w = (bounds.Dx() + cellPixW - 1) / cellPixW
+	s.h = (bounds.Dy() + cellPixH - 1) / cellPixH
 	s.buf = encodeSixel(img)
 }
 
@@ -233,13 +233,9 @@ func (hb *HalfBlockImage) CellSize() (w, h int) { return hb.width, hb.height }
 // geometry (the terminal cell is one column wide and two rows tall).
 func (hb *HalfBlockImage) Resize(w, h int) {
 	img := resizeImage(hb.img, w, h, 1, 2)
-	max := img.Bounds().Max
-	hb.width = max.X
-	hh := max.Y
-	if hh%2 != 0 {
-		hh++
-	}
-	hb.height = hh / 2
+	bounds := img.Bounds()
+	hb.width = bounds.Dx()
+	hb.height = (bounds.Dy() + 1) / 2
 	hb.cells = make([]cell.Cell, hb.width*hb.height)
 	for i := range hb.cells {
 		y := i / hb.width
@@ -292,14 +288,8 @@ func resizeImage(img image.Image, w, h, cellPixW, cellPixH int) image.Image {
 	if sfy := float64(h) / float64(lines); sfy < sf {
 		sf = sfy
 	}
-	nw := int(sf * float64(wPix))
-	nh := int(sf * float64(hPix))
-	if nw < 1 {
-		nw = 1
-	}
-	if nh < 1 {
-		nh = 1
-	}
+	nw := max(int(sf*float64(wPix)), 1)
+	nh := max(int(sf*float64(hPix)), 1)
 	dst := image.NewRGBA(image.Rect(0, 0, nw, nh))
 	scaleNearest(dst, img)
 	return dst
