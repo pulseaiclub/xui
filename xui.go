@@ -9,7 +9,6 @@ import (
 
 	"github.com/pulseaiclub/xui/cell"
 	"github.com/pulseaiclub/xui/graphics"
-	"github.com/pulseaiclub/xui/input"
 	"github.com/pulseaiclub/xui/render"
 	"github.com/pulseaiclub/xui/screen"
 	"github.com/pulseaiclub/xui/term"
@@ -33,6 +32,12 @@ type Options struct {
 	// key arrives and merges with it as Alt+key. Raise it on a slow link, where
 	// the bytes of one sequence can arrive far apart.
 	EscDelay time.Duration
+
+	// DisableTmuxPassthrough opts out of tmux support for images. By default,
+	// inside tmux, QueryTerminal switches on the pane's allow-passthrough and
+	// graphics sequences are wrapped in tmux's passthrough escape so they
+	// reach the terminal. Set it when the app must not touch tmux options.
+	DisableTmuxPassthrough bool
 }
 
 // XUI is the core TUI engine: screen, capabilities, and render.
@@ -91,6 +96,7 @@ func New(opts Options) (*XUI, error) {
 		stopWinch: make(chan struct{}),
 	}
 	vx.caps.ColorLevel, vx.colorForced = detectColorLevel()
+	vx.caps.Tmux = tmuxFromEnv()
 	vx.clip = newClipClient(vx)
 	vx.clip.start()
 	vx.renderer.UpdateCaps(vx.caps)
@@ -203,132 +209,6 @@ func (vx *XUI) EnableKittyPasteEvents() error {
 	vx.mu.Unlock()
 	_, err := vx.tty.Write([]byte(render.SeqKittyPasteEventsSet))
 	return err
-}
-
-// QueryTerminal sends capability probes and waits up to timeout for DA1.
-func (vx *XUI) QueryTerminal(timeout time.Duration) {
-	// Probe features first, Primary DA last so its reply arrives after
-	// Kitty/DECRQM responses and we can enable what we detected.
-	queries := render.SeqXTVersion +
-		render.SeqKittyKBQuery +
-		render.SeqKittyGraphicsQuery +
-		render.SeqSixelQuery +
-		render.SeqDECRQMSync +
-		render.SeqDECRQMUnicode +
-		render.SeqDECRQMKittyPasteEvents +
-
-		render.SeqPrimaryDA
-	_, _ = vx.tty.Write([]byte(queries))
-
-	vx.mu.Lock()
-	vx.queryDone = make(chan struct{})
-	done := vx.queryDone
-	vx.mu.Unlock()
-
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case <-done:
-	case <-timer.C:
-	}
-	vx.mu.Lock()
-	vx.renderer.UpdateCaps(vx.caps)
-	vx.mu.Unlock()
-
-	vx.enableDetectedFeatures()
-}
-
-// enableDetectedFeatures turns on Kitty keyboard / unicode / mouse / paste
-// based on caps (and always enables modifyOtherKeys as a Shift+Enter fallback).
-func (vx *XUI) enableDetectedFeatures() {
-	vx.mu.Lock()
-	caps := vx.caps
-	pushKitty := caps.KittyKeyboard && !vx.kittyPushed
-	if pushKitty {
-		vx.kittyPushed = true
-	}
-	vx.mu.Unlock()
-
-	var enable strings.Builder
-	if caps.Unicode {
-		enable.WriteString(render.SeqUnicodeSet)
-	}
-	if pushKitty {
-		enable.WriteString(render.SeqKittyKBPush)
-	}
-	// Enables modifyOtherKeys mode 2 so Shift+Enter arrives as CSI 27;2;13~
-	// when Kitty keyboard is unavailable (e.g. some tmux setups).
-	enable.WriteString(render.SeqModifyOtherKeysSet)
-	if s := enable.String(); s != "" {
-		_, _ = vx.tty.Write([]byte(s))
-	}
-	if vx.opts.Mouse {
-		_ = vx.EnableMouse()
-	}
-	// Mode 5522 replaces bracketed paste: a 5522-capable terminal must not
-	// send both for one paste, and the app-level text path is served by the
-	// clipboard read instead. Only 2004 stays for terminals without 5522.
-	if vx.opts.KittyPasteEvents && vx.caps.KittyPasteEvents {
-		_ = vx.EnableKittyPasteEvents()
-
-	} else if vx.opts.BracketedPaste {
-		_ = vx.EnableBracketedPaste()
-	}
-}
-
-func (vx *XUI) applyCap(e input.CapEvent) {
-	var pushKitty bool
-	vx.mu.Lock()
-	switch e.Kind {
-	case input.CapDA1:
-		// DA1 only proves the terminal answers queries, not color depth
-		// (Linux console replies ESC[?6c but is 16-color). Sentinel only.
-		select {
-		case <-vx.queryDone:
-		default:
-			close(vx.queryDone)
-		}
-	case input.CapKittyKB:
-		vx.caps.KittyKeyboard = true
-		// Late reply after QueryTerminal finished: push now (once).
-		if vx.queryDone != nil {
-			select {
-			case <-vx.queryDone:
-				if !vx.kittyPushed {
-					vx.kittyPushed = true
-					pushKitty = true
-				}
-			default:
-				// Still querying; enableDetectedFeatures will push.
-			}
-		}
-	case input.CapDECRQM:
-		switch e.Data {
-		case "\x1b[?2026;1$y", "\x1b[?2026;2$y":
-			vx.caps.SyncOutput = true
-		case "\x1b[?2027;1$y", "\x1b[?2027;2$y":
-			vx.caps.Unicode = true
-		case "\x1b[?5522;1$y", "\x1b[?5522;2$y", "\x1b[?5522;3$y":
-			vx.caps.KittyPasteEvents = true
-
-		}
-	case input.CapKittyGraphics:
-		vx.caps.KittyGraphics = true
-	case input.CapSixel:
-		vx.caps.Sixel = true
-	case input.CapXTVersion:
-		// XTVERSION responders (xterm/kitty/wezterm/ghostty/…) are
-		// truecolor-era terminals; upgrade unless the user hard-capped.
-		if !vx.colorForced && vx.caps.ColorLevel < cell.ColorTrue {
-			vx.caps.ColorLevel = cell.ColorTrue
-		}
-	}
-	vx.renderer.UpdateCaps(vx.caps)
-	vx.mu.Unlock()
-
-	if pushKitty {
-		_, _ = vx.tty.Write([]byte(render.SeqKittyKBPush))
-	}
 }
 
 // SetColorLevel overrides the color capability (tests or unusual terminals).

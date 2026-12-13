@@ -206,6 +206,22 @@ const (
 	CapXTVersion
 	CapKittyGraphics
 	CapSixel
+	// CapDA2 is the Secondary Device Attributes reply (CSI > type ; ... c).
+	// tmux answers it itself with type 84 ("T"), which is how tmux is detected.
+	CapDA2
+	// CapCellSize is the character-cell size report (CSI 6 ; height ; width t),
+	// the reply to the XTWINOPS "16 t" query. Data holds the raw parameters.
+	CapCellSize
+	// CapIterm2CellSize is iTerm2's ReportCellSize reply
+	// (OSC 1337 ; ReportCellSize=height;width[;scale]). Only iTerm2-family
+	// terminals answer it, so it is also the signal for the iTerm2 protocol.
+	CapIterm2CellSize
+	// CapBackground is the terminal default background color reply
+	// (OSC 11 ; rgb:rrrr/gggg/bbbb). Data holds the color spec.
+	CapBackground
+	// CapDSR is the Device Status Report reply (CSI 0 n). Every terminal
+	// implements it, so it is sent last and marks the end of a probe round.
+	CapDSR
 )
 
 // TickEvent is a timer tick used by the components runtime.

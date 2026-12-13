@@ -225,8 +225,8 @@ func parseESC(b []byte) (int, Event, bool) {
 			return 0, nil, false
 		}
 		return parseSS3(b)
-	case 'P': // DCS — skip until ST
-		return skipUntilST(b)
+	case 'P': // DCS
+		return parseDCS(b)
 	case '_': // APC
 		return parseAPC(b)
 	case ']': // OSC
@@ -246,50 +246,79 @@ func parseESC(b []byte) (int, Event, bool) {
 	}
 }
 
-func skipUntilST(b []byte) (int, Event, bool) {
-	// ESC P ... ESC \  or BEL
+// stringState is the outcome of scanString.
+type stringState int
+
+const (
+	stringIncomplete stringState = iota // still waiting for the terminator
+	stringDone                          // terminated by ST (or BEL)
+	stringAborted                       // cut off by an ESC that is not ST
+)
+
+// scanString finds the end of an ESC-introduced string (DCS, OSC, APC) that
+// starts at b[0]. It returns the payload between the introducer and the
+// terminator and the total length of the sequence. Strings end with ST
+// (ESC \), or with BEL where the protocol tolerates it.
+//
+// An ESC that is not followed by '\' cuts the string off instead of being
+// swallowed: a truncated reply followed by another one must not make the
+// parser wait for a terminator that never comes, and the ESC is the start of
+// that next sequence, which the following parseOne round reads.
+func scanString(b []byte) (body []byte, consumed int, state stringState) {
 	for i := 2; i < len(b); i++ {
-		if b[i] == 0x07 {
-			return i + 1, nil, true
-		}
-		if b[i] == 0x1b && i+1 < len(b) && b[i+1] == '\\' {
-			return i + 2, nil, true
+		switch b[i] {
+		case 0x07:
+			return b[2:i], i + 1, stringDone
+		case 0x1b:
+			if i+1 >= len(b) {
+				return nil, 0, stringIncomplete
+			}
+			if b[i+1] == '\\' {
+				return b[2:i], i + 2, stringDone
+			}
+			return b[2:i], i, stringAborted
 		}
 	}
-	return 0, nil, false
+	return nil, 0, stringIncomplete
+}
+
+// parseDCS handles ESC P ... ST. The only DCS reply the probes ask for is
+// XTVERSION (DCS > | name version ST), which becomes CapXTVersion carrying the
+// name; every other DCS is skipped.
+func parseDCS(b []byte) (int, Event, bool) {
+	body, n, state := scanString(b)
+	if state == stringIncomplete {
+		return 0, nil, false
+	}
+	if state == stringAborted || !bytes.HasPrefix(body, []byte(">|")) || len(body) <= 2 {
+		return n, nil, true
+	}
+	return n, CapEvent{Kind: CapXTVersion, Data: string(body[2:])}, true
 }
 
 func parseAPC(b []byte) (int, Event, bool) {
 	// ESC _ payload ESC \  (or BEL). The kitty graphics protocol answers our
 	// query with an APC whose payload starts with 'G'; anything else is
 	// skipped like DCS.
-	for i := 2; i < len(b); i++ {
-		if b[i] == 0x07 {
-			if len(b[2:i]) > 0 && b[2] == 'G' {
-				return i + 1, CapEvent{Kind: CapKittyGraphics, Data: string(b[2:i])}, true
-			}
-			return i + 1, nil, true
-		}
-		if b[i] == 0x1b && i+1 < len(b) && b[i+1] == '\\' {
-			if len(b[2:i]) > 0 && b[2] == 'G' {
-				return i + 2, CapEvent{Kind: CapKittyGraphics, Data: string(b[2:i])}, true
-			}
-			return i + 2, nil, true
-		}
+	body, n, state := scanString(b)
+	if state == stringIncomplete {
+		return 0, nil, false
 	}
-	return 0, nil, false
+	if state == stringAborted || len(body) == 0 || body[0] != 'G' {
+		return n, nil, true
+	}
+	return n, CapEvent{Kind: CapKittyGraphics, Data: string(body)}, true
 }
 
 func parseOSC(b []byte) (int, Event, bool) {
-	for i := 2; i < len(b); i++ {
-		if b[i] == 0x07 {
-			return i + 1, dispatchOSC(b[2:i]), true
-		}
-		if b[i] == 0x1b && i+1 < len(b) && b[i+1] == '\\' {
-			return i + 2, dispatchOSC(b[2:i]), true
-		}
+	body, n, state := scanString(b)
+	if state == stringIncomplete {
+		return 0, nil, false
 	}
-	return 0, nil, false
+	if state == stringAborted {
+		return n, nil, true
+	}
+	return n, dispatchOSC(body), true
 }
 
 // dispatchOSC decodes the body of a complete OSC. Only kitty clipboard
@@ -297,6 +326,14 @@ func parseOSC(b []byte) (int, Event, bool) {
 // is a colon-separated key=value list, payload a strict-base64 value —
 // malformed packets are ignored, per the read-reply rules of the spec.
 func dispatchOSC(body []byte) Event {
+	// iTerm2 ReportCellSize reply: OSC 1337 ; ReportCellSize=height;width[;scale]
+	if rest, ok := bytes.CutPrefix(body, []byte("1337;ReportCellSize=")); ok {
+		return CapEvent{Kind: CapIterm2CellSize, Data: string(rest)}
+	}
+	// Default background color reply: OSC 11 ; rgb:rrrr/gggg/bbbb
+	if rest, ok := bytes.CutPrefix(body, []byte("11;")); ok {
+		return CapEvent{Kind: CapBackground, Data: string(rest)}
+	}
 	const head = "5522;"
 	if !bytes.HasPrefix(body, []byte(head)) {
 		return nil
@@ -470,7 +507,11 @@ func dispatchCSI(params []byte, final byte, raw []byte) Event {
 		// Kitty keyboard / CSI-u: ESC [ code ; mods u
 		return parseCSIu(params)
 	case 'c':
-		// DA1 response ESC [ ? ... c  or ESC [ ... c
+		// Device Attributes: DA1 is ESC [ ? ... c (or ESC [ ... c), DA2 is
+		// ESC [ > type ; version ; rom c.
+		if len(params) > 0 && params[0] == '>' {
+			return CapEvent{Kind: CapDA2, Data: string(raw)}
+		}
 		return CapEvent{Kind: CapDA1, Data: string(raw)}
 	case 'm', 'M':
 		// SGR mouse: ESC [ < btn ; x ; y M/m
@@ -481,10 +522,16 @@ func dispatchCSI(params []byte, final byte, raw []byte) Event {
 		// Could be focus out ESC [ O — but also SS3. Here inside CSI.
 		return FocusEvent{Focused: false}
 	case 't':
-		// In-band resize: ESC [ 48 ; height ; width ; ... t
-		return parseInBandResize(params)
+		// Window reports: ESC [ 48 ; ... t (in-band resize) and
+		// ESC [ 6 ; height ; width t (cell size in pixels).
+		return parseWindowReport(params)
 	case 'n':
-		return nil // DSR ignore
+		// Device Status Report reply, ESC [ 0 n. It answers the last query of
+		// a probe round and marks its end; other DSR forms are ignored.
+		if string(params) == "0" {
+			return CapEvent{Kind: CapDSR}
+		}
+		return nil
 	case 'y':
 		// DECRPM reply to DECRQM: CSI [ ? ] mode ; status $ y.
 		if bytes.HasSuffix(params, []byte{'$'}) {
@@ -728,13 +775,32 @@ func mouseFromButton(btn, x, y int) MouseEvent {
 	return ev
 }
 
-func parseInBandResize(params []byte) Event {
+// parseWindowReport decodes CSI Ps ; ... t window reports:
+//
+//	48 ; rows ; cols [; height_px ; width_px]   in-band resize (mode 2048)
+//	 6 ; height ; width                         character cell size in pixels
+//
+// Only the cell size report (the reply to "CSI 16 t") is a capability; other
+// "t" reports (window size in pixels, text area in cells, color count) are not
+// cell sizes and are ignored.
+func parseWindowReport(params []byte) Event {
 	parts := splitParams(params)
-	// 48 ; rows ; cols ; height_px ; width_px
-	if len(parts) < 3 || parts[0] != 48 {
+	if len(parts) < 3 {
 		return nil
 	}
-	return ResizeEvent{Rows: parts[1], Cols: parts[2]}
+	switch parts[0] {
+	case 48:
+		ev := ResizeEvent{Rows: parts[1], Cols: parts[2]}
+		if len(parts) >= 5 {
+			ev.YPixel, ev.XPixel = parts[3], parts[4]
+		}
+		return ev
+	case 6:
+		if len(parts) == 3 && parts[1] > 0 && parts[2] > 0 {
+			return CapEvent{Kind: CapCellSize, Data: string(params)}
+		}
+	}
+	return nil
 }
 
 func splitParams(params []byte) []int {

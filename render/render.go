@@ -38,11 +38,37 @@ type Caps struct {
 	// as unsolicited OSC 5522 MIME-type listings instead of bracketed paste.
 	KittyPasteEvents bool
 
-	// KittyGraphics is true when the terminal speaks the kitty graphics
-	// protocol (APC ESC _ G ... ESC \) ; Sixel when it reports
-	// XTSMGRAPHICS support. Both need a known pixel size to be usable.
+	// KittyGraphics is true when the terminal answered the kitty graphics
+	// query (APC ESC _ G i=31 ; OK ESC \).
 	KittyGraphics bool
-	Sixel         bool
+	// Sixel is true when the terminal reported sixel support: attribute 4
+	// in Primary Device Attributes, or XTSMGRAPHICS status 0.
+	Sixel bool
+	// Iterm2 is true when DA1 advertised the iTerm2 inline-image protocol
+	// (attribute 1337 — Bobcat). iTerm2 itself and the terminals that
+	// implement its protocol are recognized by Iterm2CellSize instead.
+	Iterm2 bool
+	// RectangularOps is DA1 attribute 28 (rectangular area operations).
+	RectangularOps bool
+	// Iterm2CellSize is true when the terminal answered iTerm2's
+	// ReportCellSize query, which only iTerm2-family terminals do. The size
+	// is in points, with an optional display scale (Iterm2HasScale).
+	Iterm2CellSize                    bool
+	Iterm2CellWidth, Iterm2CellHeight float64
+	Iterm2Scale                       float64
+	Iterm2HasScale                    bool
+	// CellWidth/CellHeight is the character cell size in pixels reported by
+	// CSI 16 t. Zero when the terminal did not answer.
+	CellWidth, CellHeight int
+	// Tmux is true when the probes are answered by tmux (DA2 type 84, or
+	// $TMUX): graphics escapes must be wrapped for tmux passthrough.
+	Tmux bool
+	// XTVersion is the terminal name and version from XTVERSION, for example
+	// "WezTerm 20240203-110809-5046fc22" or "kitty(0.35.2)".
+	XTVersion string
+	// Background is the terminal's default background color (OSC 11 reply).
+	Background    cell.Color
+	HasBackground bool
 }
 
 // NewRenderer creates a renderer.

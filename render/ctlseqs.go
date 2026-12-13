@@ -51,8 +51,21 @@ const (
 	SeqModifyOtherKeysSet   = CSI + ">4;2m"
 	SeqModifyOtherKeysReset = CSI + ">4;0m"
 
-	SeqPrimaryDA     = CSI + "c"
-	SeqXTVersion     = CSI + ">0q"
+	SeqPrimaryDA   = CSI + "c"
+	SeqSecondaryDA = CSI + ">c"
+	// XTVERSION: the terminal answers with DCS > | name version ST.
+	SeqXTVersion = CSI + ">0q"
+	// Cell size in pixels: the terminal answers CSI 6 ; height ; width t.
+	SeqCellSize = CSI + "16t"
+	// iTerm2 ReportCellSize: answered with OSC 1337 ; ReportCellSize=h;w[;s].
+	SeqIterm2CellSize = OSC + "1337;ReportCellSize\x07"
+	// Default background color query (OSC 11), answered with rgb:r/g/b.
+	SeqBackgroundColor = OSC + "11;?\x07"
+	// Device Status Report (CSI 5 n → CSI 0 n). Implemented by every
+	// terminal, so it ends a probe round: its reply means all earlier
+	// queries have been answered or dropped.
+	SeqDSR = CSI + "5n"
+
 	SeqKittyKBQuery  = CSI + "?u"
 	SeqDECRQMSync    = CSI + "?2026$p"
 	SeqDECRQMUnicode = CSI + "?2027$p"
@@ -61,9 +74,12 @@ const (
 	// 1/2/3 mean supported (2 = set-able but currently reset).
 	SeqDECRQMKittyPasteEvents = CSI + "?5522$p"
 
-	// Kitty graphics protocol query (APC). A terminal that understands it
-	// replies with ESC _ G i=1;OK ESC \, detected as CapKittyGraphics.
-	SeqKittyGraphicsQuery = "\x1b_Gi=1,a=q\x1b\\"
+	// Kitty graphics protocol query (APC). The query carries one RGB pixel
+	// (f=24, s=1, v=1, base64 of three zero bytes) so it is a well-formed
+	// transmission even for a=T; a terminal that understands the protocol
+	// replies ESC _ G i=31;OK ESC \, detected as CapKittyGraphics. The id
+	// (31) matches the reply the input parser and the engine expect.
+	SeqKittyGraphicsQuery = "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\"
 	// XTSMGRAPHICS sixel query: CSI ? 2 ; 1 ; 0 S (item=2, action=request).
 	// Support is reported with status 0: CSI ? 2 ; 0 ; 0 S.
 	SeqSixelQuery = CSI + "?2;1;0S"
