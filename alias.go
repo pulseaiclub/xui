@@ -7,7 +7,7 @@
 //	render   — differential ANSI renderer
 //	term     — raw TTY I/O
 //	input    — parser and events
-//	graphics — terminal image protocols (kitty/sixel/half-block)
+//	graphics — terminal image protocols (kitty/iTerm2/sixel/half-blocks)
 package xui
 
 import (
@@ -33,8 +33,16 @@ type (
 
 	Image          = graphics.Image
 	KittyImage     = graphics.KittyImage
+	Iterm2Image    = graphics.Iterm2Image
 	Sixel          = graphics.Sixel
 	HalfBlockImage = graphics.HalfBlockImage
+
+	ProtocolType  = graphics.ProtocolType
+	ResizeOptions = graphics.ResizeOptions
+	ResizeMode    = graphics.ResizeMode
+	CropOptions   = graphics.CropOptions
+	Filter        = graphics.Filter
+	KittyOptions  = graphics.KittyOptions
 
 	Screen = screen.Screen
 	Window = screen.Window
@@ -80,6 +88,8 @@ var (
 	OpenTTY = term.OpenTTY
 
 	NewParser = input.NewParser
+
+	DecodeImage = graphics.Decode
 )
 
 const (
@@ -94,6 +104,18 @@ const (
 
 	WidthUnicode = cell.WidthUnicode
 	WidthWCWidth = cell.WidthWCWidth
+
+	ProtocolHalfblocks = graphics.ProtocolHalfblocks
+	ProtocolSixel      = graphics.ProtocolSixel
+	ProtocolKitty      = graphics.ProtocolKitty
+	ProtocolIterm2     = graphics.ProtocolIterm2
+
+	ResizeFit   = graphics.ResizeFit
+	ResizeScale = graphics.ResizeScale
+	ResizeCrop  = graphics.ResizeCrop
+
+	FilterNearest  = graphics.FilterNearest
+	FilterTriangle = graphics.FilterTriangle
 
 	ModShift = input.ModShift
 	ModAlt   = input.ModAlt
@@ -140,10 +162,18 @@ const (
 	MouseMotion    = input.MouseMotion
 	MouseDrag      = input.MouseDrag
 
-	CapDA1           = input.CapDA1
-	CapKittyKB       = input.CapKittyKB
-	CapDECRQM        = input.CapDECRQM
-	CapXTVersion     = input.CapXTVersion
-	CapKittyGraphics = input.CapKittyGraphics
-	CapSixel         = input.CapSixel
+	CapDA1            = input.CapDA1
+	CapKittyKB        = input.CapKittyKB
+	CapDECRQM         = input.CapDECRQM
+	CapXTVersion      = input.CapXTVersion
+	CapKittyGraphics  = input.CapKittyGraphics
+	CapSixel          = input.CapSixel
+	CapDA2            = input.CapDA2
+	CapCellSize       = input.CapCellSize
+	CapIterm2CellSize = input.CapIterm2CellSize
+	CapBackground     = input.CapBackground
+	CapDSR            = input.CapDSR
 )
+
+// DefaultResizeOptions is what Image.Resize uses: fit, never upscale, nearest.
+var DefaultResizeOptions = graphics.DefaultResizeOptions
