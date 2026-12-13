@@ -2,6 +2,7 @@ package xui
 
 import (
 	"fmt"
+	"image/color"
 	"os"
 	"strings"
 	"sync"
@@ -70,6 +71,16 @@ type XUI struct {
 	graphicsLast []*graphics.Placement
 	graphicsID   uint64
 	refresh      bool
+
+	// imageProtocol is the protocol NewImage renders with when forced by
+	// SetImageProtocol; otherwise it is picked from caps on demand.
+	imageProtocol       graphics.ProtocolType
+	imageProtocolForced bool
+	// cellW/cellH override the detected cell size when non-zero
+	// (SetCellPixelSize).
+	cellW, cellH       int
+	imageBackground    color.NRGBA
+	hasImageBackground bool
 
 	queryDone chan struct{}
 	winchCh   chan os.Signal
@@ -253,10 +264,21 @@ func (vx *XUI) ResizeToTTY() {
 	vx.Resize(cols, rows)
 }
 
-// cellPixelSize returns the pixel size of one cell from the TTY ioctl.
-// Pixel-addressed graphics (kitty/sixel) need it to size images; (0, 0)
-// means the terminal reports no pixel size and block cells are used.
+// cellPixelSize returns the pixel size of one cell that images are scaled
+// for. Pixel-addressed graphics (kitty, iTerm2, sixel) need it; (0, 0) means
+// it is unknown and block cells are used. The caller holds mu.
+//
+// Sources, most precise first: the SetCellPixelSize override; the cell size
+// the terminal reported (CSI 16 t, or iTerm2's ReportCellSize); and the TTY
+// ioctl's window pixel size divided by the cell count, which Linux terminals
+// fill in but macOS ones and tmux panes leave at zero.
 func (vx *XUI) cellPixelSize() (int, int) {
+	if vx.cellW > 0 && vx.cellH > 0 {
+		return vx.cellW, vx.cellH
+	}
+	if font, ok := vx.imageCapabilities().FontSize(); ok {
+		return font.Width, font.Height
+	}
 	xpix, ypix, err := vx.tty.PixelSize()
 	if err != nil {
 		return 0, 0

@@ -256,14 +256,6 @@ func (vx *XUI) finishQuery() {
 	}
 }
 
-// Tmux reports whether graphics sequences are wrapped for tmux passthrough,
-// which is the case when the probes were answered by tmux or $TMUX is set.
-func (vx *XUI) Tmux() bool {
-	vx.mu.Lock()
-	defer vx.mu.Unlock()
-	return vx.caps.Tmux && !vx.opts.DisableTmuxPassthrough
-}
-
 // csiParams returns the numeric parameters of a CSI reply such as
 // "\x1b[?62;4;28c", without the introducer marker and the final byte. A
 // parameter that is not a plain number reads as 0, as in the terminal.

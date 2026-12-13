@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"fmt"
 	"image"
+
+	"github.com/pulseaiclub/xui/screen"
 )
 
 // encodeSixel encodes img as a sixel device-control string (DCS). Colors are
@@ -135,3 +137,39 @@ func writeSixelRun(out *bytes.Buffer, row []byte) {
 	}
 	flush()
 }
+
+// Sixel renders via the sixel graphics protocol (DCS): xterm, foot, mlterm,
+// mintty, Windows Terminal. The bitmap is drawn at the cursor as one
+// sequence; its cells are reserved on the screen so the diff engine never
+// paints text over the image, and erased when the image goes away.
+type Sixel struct {
+	bitmapBase
+}
+
+func (s *Sixel) Protocol() ProtocolType { return ProtocolSixel }
+
+// Draw places the image at the window origin, when it fits the window: a
+// bitmap cannot be clipped, so at the screen edge it would scroll or be cut.
+func (s *Sixel) Draw(win screen.Window) {
+	if seq := s.sequence(); seq != nil && s.fits(win) {
+		s.reserve(win)
+		s.placeBitmap(win, seq)
+	}
+}
+
+// Destroy frees the encoded bitmap.
+func (s *Sixel) Destroy() { s.setSequence(nil) }
+
+// ResizeTo scales and re-encodes the image to fit the w×h cell area.
+func (s *Sixel) ResizeTo(opts ResizeOptions, w, h int) {
+	pix, changed := s.fit(opts, w, h)
+	if pix == nil || !changed {
+		return
+	}
+	s.setSequence(encodeSixel(pix))
+}
+
+var _ Image = (*Sixel)(nil)
+
+// Resize fits the image into the w×h cell area with DefaultResizeOptions.
+func (s *Sixel) Resize(w, h int) { s.ResizeTo(DefaultResizeOptions, w, h) }

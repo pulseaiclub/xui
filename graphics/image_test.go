@@ -1,161 +1,316 @@
 package graphics
 
 import (
+	"bytes"
+	"encoding/base64"
 	"image"
 	"image/color"
+	"image/png"
 	"strings"
 	"testing"
 
 	"github.com/pulseaiclub/xui/cell"
+	"github.com/pulseaiclub/xui/screen"
 )
 
-func TestKittyUploadChunksSingle(t *testing.T) {
-	b64 := strings.Repeat("A", 100)
-	out := kittyUploadChunks(42, b64)
-	s := string(out)
-	if !strings.HasPrefix(s, "\x1B_Gf=100,i=42,m=0;") || !strings.HasSuffix(s, "\x1b\\") {
-		t.Fatalf("bad single chunk: %q", s)
-	}
-	if strings.Count(s, "\x1b\\") != 1 {
-		t.Fatalf("expected 1 chunk, got %d", strings.Count(s, "\x1b\\"))
-	}
+// fakeEngine is a graphics.Engine over an in-memory screen.
+type fakeEngine struct {
+	fontW, fontH int
+	tmux         bool
+	bg           color.NRGBA
+	ids          uint64
+	placements   []*Placement
+	control      []string
 }
 
-func TestKittyUploadChunksSplit(t *testing.T) {
-	// 3 payloads of 4096: two m=1 chunks and one final m=0 chunk.
-	b64 := strings.Repeat("B", 4096*3)
-	out := kittyUploadChunks(7, b64)
-	s := string(out)
-	if strings.Count(s, "m=1;") != 2 || !strings.Contains(s, "m=0;") || strings.Count(s, "\x1b\\") != 3 {
-		t.Fatalf("bad chunk split: %d m=1 chunks", strings.Count(s, "m=1;"))
-	}
+func newFakeEngine() *fakeEngine { return &fakeEngine{fontW: 8, fontH: 16} }
+
+func (e *fakeEngine) CellPixelSize() (int, int)    { return e.fontW, e.fontH }
+func (e *fakeEngine) NextGraphicID() uint64        { e.ids++; return e.ids }
+func (e *fakeEngine) AddPlacement(p *Placement)    { e.placements = append(e.placements, p) }
+func (e *fakeEngine) WriteControl(s string)        { e.control = append(e.control, s) }
+func (e *fakeEngine) Tmux() bool                   { return e.tmux }
+func (e *fakeEngine) ImageBackground() color.NRGBA { return e.bg }
+
+var _ Engine = (*fakeEngine)(nil)
+
+// renderFrame draws img into a fresh window of the screen, then runs the
+// placement reconcile the way the engine does, returning what was written.
+func renderFrame(t *testing.T, e *fakeEngine, s *screen.Screen, last []*Placement, img Image, x, y, w, h int) ([]*Placement, string) {
+	t.Helper()
+	e.placements = nil
+	img.Draw(screen.NewWindow(s).Child(x, y, w, h))
+	var buf bytes.Buffer
+	next := ReconcilePlacements(&buf, last, e.placements, false)
+	return next, buf.String()
 }
 
-func TestHalfBlockTwoTone(t *testing.T) {
-	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
-	img.Set(0, 0, color.RGBA{R: 255, G: 0, B: 0, A: 255})
-	img.Set(0, 1, color.RGBA{R: 0, G: 0, B: 255, A: 255})
-	hb := &HalfBlockImage{img: img}
-	hb.Resize(10, 10)
-	w, h := hb.CellSize()
-	if w != 2 || h != 1 {
-		t.Fatalf("cell size %dx%d, want 2x1", w, h)
-	}
-	c := hb.cells[0]
-	if c.Char != "▀" {
-		t.Fatalf("char %q, want upper half block", c.Char)
-	}
-	r, g, b := c.Style.Fg.R, c.Style.Fg.G, c.Style.Fg.B
-	if !(r > 200 && g < 50 && b < 50) {
-		t.Fatalf("fg not red: %+v", c.Style.Fg)
-	}
-	r, g, b = c.Style.Bg.R, c.Style.Bg.G, c.Style.Bg.B
-	if !(b > 200 && r < 50) {
-		t.Fatalf("bg not blue: %+v", c.Style.Bg)
-	}
-}
-
-func TestHalfBlockTransparentTop(t *testing.T) {
-	img := image.NewRGBA(image.Rect(0, 0, 1, 2))
-	img.Set(0, 0, color.RGBA{R: 0, G: 0, B: 0, A: 0})
-	img.Set(0, 1, color.RGBA{R: 0, G: 255, B: 0, A: 255})
-	hb := &HalfBlockImage{img: img}
-	hb.Resize(5, 5)
-	c := hb.cells[0]
-	if c.Char != "▄" {
-		t.Fatalf("char %q, want lower half block", c.Char)
-	}
-	if c.Style.Bg != (cell.Color{}) {
-		t.Fatalf("bg should stay default: %+v", c.Style.Bg)
-	}
-}
-
-func TestResizeImageNeverUpscales(t *testing.T) {
-	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
-	got := resizeImage(img, 100, 100, 8, 16)
-	if got != image.Image(img) {
-		t.Fatalf("small image should be returned unchanged")
-	}
-}
-
-func TestResizeImageFitsArea(t *testing.T) {
-	img := image.NewRGBA(image.Rect(0, 0, 100, 50))
-	got := resizeImage(img, 10, 10, 8, 16)
-	b := got.Bounds()
-	// 100x50 px → 13x4 cells; fit into 10x10 cells keeps aspect ratio.
-	if b.Dx() > 100 || b.Dy() > 50 {
-		t.Fatalf("upscaled: %dx%d", b.Dx(), b.Dy())
-	}
-	// Aspect ratio must be preserved (100:50 = 2:1).
-	if b.Dx() != 2*b.Dy() {
-		t.Fatalf("aspect broken: %dx%d", b.Dx(), b.Dy())
-	}
-}
-
-func TestQuantize6(t *testing.T) {
-	if q := quantize6(65535, 0, 0); q != 180 {
-		t.Fatalf("red idx=%d, want 180", q)
-	}
-	if q := quantize6(0, 65535, 0); q != 30 {
-		t.Fatalf("green idx=%d, want 30", q)
-	}
-	if q := quantize6(0, 0, 65535); q != 5 {
-		t.Fatalf("blue idx=%d, want 5", q)
-	}
-	if q := quantize6(0, 0, 0); q != 0 {
-		t.Fatalf("black idx=%d, want 0", q)
-	}
-}
-
-func TestEncodeSixelSolidColor(t *testing.T) {
-	img := image.NewRGBA(image.Rect(0, 0, 2, 3))
-	for y := 0; y < 3; y++ {
-		for x := 0; x < 2; x++ {
-			img.Set(x, y, color.RGBA{R: 255, G: 0, B: 0, A: 255})
+// windowImage is a 100×50 gradient: red grows to the right, green down.
+func windowImage() *image.NRGBA {
+	img := image.NewNRGBA(image.Rect(0, 0, 100, 50))
+	for y := 0; y < 50; y++ {
+		for x := 0; x < 100; x++ {
+			img.SetNRGBA(x, y, color.NRGBA{R: uint8(x * 255 / 99), G: uint8(y * 255 / 49), B: 0x80, A: 255})
 		}
 	}
-	out := encodeSixel(img)
-	s := string(out)
-	if !strings.HasPrefix(s, "\x1bP0;0;8q") {
-		t.Fatalf("missing DCS introducer: %q", s)
+	return img
+}
+
+func TestIterm2Sequence(t *testing.T) {
+	png := []byte("fake-png-bytes")
+	seq := string(iterm2Sequence(png, 80, 48))
+	if !strings.HasPrefix(seq, "\x1b]1337;File=inline=1;size=14;width=80px;height=48px;doNotMoveCursor=1:") {
+		t.Fatalf("header: %q", seq)
 	}
-	if !strings.HasPrefix(s[8:], "\"1;1;2;3") {
-		t.Fatalf("missing raster attributes: %q", s)
+	if !strings.HasSuffix(seq, "\x07") {
+		t.Fatalf("terminator: %q", seq)
 	}
-	if !strings.HasSuffix(s, "\x1b\\") {
-		t.Fatalf("missing ST: %q", s)
-	}
-	// Red → cube index 180 → register 181.
-	if !strings.Contains(s, "#181") {
-		t.Fatalf("missing red register: %q", s)
-	}
-	// 3 rows → bits 0,1,2 set → char '?'+0b111 = 'F', twice (2 columns).
-	if !strings.Contains(s, "FF") {
-		t.Fatalf("missing sixel data: %q", s)
+	payload := seq[len("\x1b]1337;File=inline=1;size=14;width=80px;height=48px;doNotMoveCursor=1:") : len(seq)-1]
+	if got, err := base64.StdEncoding.DecodeString(payload); err != nil || !bytes.Equal(got, png) {
+		t.Fatalf("payload %q decodes to %q, %v", payload, got, err)
 	}
 }
 
-func TestEncodeSixelBands(t *testing.T) {
-	img := image.NewRGBA(image.Rect(0, 0, 1, 7))
-	for y := 0; y < 7; y++ {
-		img.Set(0, y, color.RGBA{R: 0, G: 255, B: 0, A: 255})
+func TestIterm2DrawPlacesOnceAndReservesCells(t *testing.T) {
+	e := newFakeEngine()
+	s := screen.NewScreen(40, 10)
+	img := NewIterm2Image(e, windowImage())
+	img.Resize(10, 10) // 100×50 px → 10×3 cells at 8×16
+	if w, h := img.CellSize(); w != 10 || h != 3 {
+		t.Fatalf("cell size %dx%d, want 10x3", w, h)
 	}
-	out := string(encodeSixel(img))
-	// 7 rows → two bands separated by DECGNL '-'.
-	if strings.Count(out, "-") != 1 {
-		t.Fatalf("expected 1 band separator, got %q", out)
+	if w, h := img.NaturalCellSize(); w != 13 || h != 4 {
+		t.Fatalf("natural %dx%d, want 13x4", w, h)
+	}
+
+	last, out := renderFrame(t, e, s, nil, img, 2, 1, 20, 8)
+	if len(last) != 1 || last[0].Col != 2 || last[0].Row != 1 || last[0].W != 10 || last[0].H != 3 {
+		t.Fatalf("placement %+v", last)
+	}
+	// Cursor to the origin, erase the reserved cells, then draw.
+	if !strings.HasPrefix(out, "\x1b[2;3H\x1b[m\x1b[2;3H\x1b[10X\x1b[3;3H\x1b[10X\x1b[4;3H\x1b[10X") {
+		t.Fatalf("missing erase before the image: %q", out)
+	}
+	if !strings.Contains(out, "\x1b]1337;File=inline=1;") {
+		t.Fatalf("missing inline image: %q", out)
+	}
+	if !strings.Contains(out, "size=") || !strings.Contains(out, "width=80px;height=48px;") {
+		t.Fatalf("image not sized to its cells: %q", out)
+	}
+	// The cells are reserved, so the diff never paints over the bitmap.
+	for y := 1; y <= 3; y++ {
+		for x := 2; x < 12; x++ {
+			if c := s.GetCell(x, y); !c.Sixel {
+				t.Fatalf("cell (%d,%d) not reserved: %+v", x, y, c)
+			}
+		}
+	}
+	if c := s.GetCell(1, 1); c.Sixel {
+		t.Fatalf("cell outside the image reserved: %+v", c)
+	}
+
+	// Same frame again: nothing is written, the terminal keeps the image.
+	if _, out := renderFrame(t, e, s, last, img, 2, 1, 20, 8); out != "" {
+		t.Fatalf("identical frame rewrote the image: %q", out)
+	}
+
+	// Moved: the old area is erased and the image redrawn.
+	_, out = renderFrame(t, e, s, last, img, 4, 1, 20, 8)
+	if !strings.HasPrefix(out, "\x1b[m\x1b[2;3H\x1b[10X") || !strings.Contains(out, "\x1b[2;5H\x1b[10X") {
+		t.Fatalf("move must erase the old area and the new one: %q", out)
+	}
+	if strings.Count(out, "\x1b]1337;") != 1 {
+		t.Fatalf("move must draw the image once: %q", out)
 	}
 }
 
-func TestEncodeSixelTransparent(t *testing.T) {
-	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
-	out := encodeSixel(img)
-	if out == nil {
-		t.Fatal("nil output for transparent image")
+func TestIterm2SkipsWhenItDoesNotFit(t *testing.T) {
+	e := newFakeEngine()
+	s := screen.NewScreen(40, 10)
+	img := NewIterm2Image(e, windowImage())
+	img.Resize(10, 10)
+	if last, out := renderFrame(t, e, s, nil, img, 31, 0, 9, 10); len(last) != 0 || out != "" {
+		t.Fatalf("image wider than the window was placed: %q", out)
 	}
-	// An invisible image emits no band data: the stream ends right after the
-	// last palette entry, with no sixel characters in between.
-	if !strings.HasSuffix(string(out), ";100;100;100\x1b\\") {
-		t.Fatalf("band data emitted for empty image: %q", out)
+	if last, out := renderFrame(t, e, s, nil, img, 0, 8, 40, 2); len(last) != 0 || out != "" {
+		t.Fatalf("image taller than the window was placed: %q", out)
+	}
+}
+
+func TestIterm2DestroyErasesOnNextFrame(t *testing.T) {
+	e := newFakeEngine()
+	s := screen.NewScreen(40, 10)
+	img := NewIterm2Image(e, windowImage())
+	img.Resize(10, 10)
+	last, _ := renderFrame(t, e, s, nil, img, 0, 0, 40, 10)
+	img.Destroy()
+	var buf bytes.Buffer
+	next := ReconcilePlacements(&buf, last, nil, false)
+	if len(next) != 0 || !strings.HasPrefix(buf.String(), "\x1b[m\x1b[1;1H\x1b[10X") {
+		t.Fatalf("stale placement not erased: %q", buf.String())
+	}
+}
+
+func TestIterm2TmuxPassthrough(t *testing.T) {
+	e := newFakeEngine()
+	e.tmux = true
+	s := screen.NewScreen(40, 10)
+	img := NewIterm2Image(e, windowImage())
+	img.Resize(10, 10)
+	_, out := renderFrame(t, e, s, nil, img, 0, 0, 40, 10)
+	// The erase stays plain (tmux understands ECH); the image is wrapped.
+	if !strings.HasPrefix(out, "\x1b[1;1H\x1b[m") || !strings.Contains(out, "\x1bPtmux;\x1b\x1b]1337;File=") || !strings.HasSuffix(out, "\x07\x1b\\") {
+		t.Fatalf("tmux round: %q", out)
+	}
+}
+
+func TestIterm2EncodesPNGOfSizeCellsTimesFont(t *testing.T) {
+	e := newFakeEngine()
+	img := NewIterm2Image(e, windowImage())
+	img.Resize(10, 10)
+	seq := string(img.sequence())
+	i := strings.Index(seq, ":")
+	payload, _ := strings.CutSuffix(seq[i+1:], "\x07")
+	raw, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := png.Decode(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("payload is not a PNG: %v", err)
+	}
+	if b := decoded.Bounds(); b.Dx() != 80 || b.Dy() != 48 {
+		t.Fatalf("png is %dx%d px, want 10×3 cells at 8×16 = 80x48", b.Dx(), b.Dy())
+	}
+}
+
+func TestBitmapResizeIsCachedUntilSomethingChanges(t *testing.T) {
+	e := newFakeEngine()
+	img := NewIterm2Image(e, windowImage())
+	// 20×5 cells are 160×80 px: the 100×50 image fits as is, 13×4 cells.
+	img.Resize(20, 5)
+	if seq := string(img.sequence()); !strings.Contains(seq, "width=104px;height=64px") {
+		t.Fatalf("fit sequence: %q", seq)
+	}
+	first := img.sequence()
+	img.ResizeTo(DefaultResizeOptions, 20, 5)
+	if got := img.sequence(); !bytes.Equal(first, got) || &first[0] != &got[0] {
+		t.Fatal("an identical ResizeTo re-encoded the image")
+	}
+	// Scale fills the area: 160×80 px, the whole 20×5 cells.
+	img.ResizeTo(ResizeOptions{Mode: ResizeScale}, 20, 5)
+	if seq := string(img.sequence()); !strings.Contains(seq, "width=160px;height=80px") {
+		t.Fatalf("scale sequence: %q", seq)
+	}
+	// A changed cell size re-encodes too: 20×5 cells at 6×16 are 120×80 px,
+	// so the image is scaled to 120×60 px in 20×4 cells.
+	e.fontW = 6
+	img.ResizeTo(ResizeOptions{Mode: ResizeScale}, 20, 5)
+	if seq := string(img.sequence()); !strings.Contains(seq, "width=120px;height=64px") {
+		t.Fatalf("cell size change ignored: %q", seq)
+	}
+}
+
+func TestBitmapWithoutCellSizeStaysUnsized(t *testing.T) {
+	e := newFakeEngine()
+	e.fontW, e.fontH = 0, 0
+	img := NewIterm2Image(e, windowImage())
+	img.Resize(10, 10)
+	if w, h := img.CellSize(); w != 0 || h != 0 {
+		t.Fatalf("sized without a cell size: %dx%d", w, h)
+	}
+	if w, h := img.NaturalCellSize(); w != 0 || h != 0 {
+		t.Fatalf("natural size without a cell size: %dx%d", w, h)
+	}
+	s := screen.NewScreen(40, 10)
+	if last, out := renderFrame(t, e, s, nil, img, 0, 0, 40, 10); len(last) != 0 || out != "" {
+		t.Fatalf("unsized image placed: %q", out)
+	}
+	e.fontW, e.fontH = 8, 16
+	img.Resize(10, 10)
+	if w, h := img.CellSize(); w != 10 || h != 3 {
+		t.Fatalf("sized once the cell size is known: %dx%d", w, h)
+	}
+}
+
+func TestSixelImagePlacement(t *testing.T) {
+	e := newFakeEngine()
+	s := screen.NewScreen(40, 10)
+	img := NewSixel(e, windowImage())
+	if img.Protocol() != ProtocolSixel {
+		t.Fatal("protocol")
+	}
+	img.Resize(10, 10)
+	last, out := renderFrame(t, e, s, nil, img, 0, 0, 40, 10)
+	if len(last) != 1 || !strings.Contains(out, "\x1bP0;0;8q\"1;1;80;48") {
+		t.Fatalf("sixel not sized to its cells: %q", out)
+	}
+	e.tmux = true
+	img.Resize(10, 10) // the cached pixels stay; the sequence is re-wrapped on demand
+	_, out = renderFrame(t, e, s, last, img, 1, 0, 40, 10)
+	if !strings.Contains(out, "\x1bPtmux;\x1b\x1bP0;0;8q") || !strings.HasSuffix(out, "\x1b\x1b\\\x1b\\") {
+		t.Fatalf("sixel not wrapped for tmux: %q", out)
+	}
+	if id, ok := ID(img); !ok || id != 1 {
+		t.Fatalf("ID = %d %t", id, ok)
+	}
+}
+
+func TestSixelCellsAreInertForTheDiff(t *testing.T) {
+	e := newFakeEngine()
+	s := screen.NewScreen(20, 5)
+	img := NewSixel(e, windowImage())
+	img.Resize(5, 2)
+	img.Draw(screen.NewWindow(s).Child(0, 0, 20, 5))
+	// Every reserved cell is skipped by the diff, text around it is not.
+	s.SetCell(7, 0, cell.Cell{Char: "x", Width: 1})
+	for _, d := range s.Diff() {
+		if d.Cell.Sixel {
+			t.Fatalf("reserved cell emitted: %+v", d)
+		}
+	}
+	if !strings.Contains(cellsOf(t, s.Diff()), "x") {
+		t.Fatal("text next to the image not emitted")
+	}
+}
+
+func cellsOf(t *testing.T, dirty []cell.DirtyCell) string {
+	t.Helper()
+	var b strings.Builder
+	for _, d := range dirty {
+		b.WriteString(d.Cell.Char)
+	}
+	return b.String()
+}
+
+func TestBackgroundIsUsedForPadding(t *testing.T) {
+	e := newFakeEngine()
+	e.bg = color.NRGBA{G: 255, A: 255}
+	img := NewIterm2Image(e, windowImage())
+	img.Resize(10, 10) // 100×50 → 80×40 px in a 80×48 px image: 8 px of padding
+	seq := string(img.sequence())
+	payload, _ := strings.CutSuffix(seq[strings.Index(seq, ":")+1:], "\x07")
+	raw, _ := base64.StdEncoding.DecodeString(payload)
+	decoded, _ := png.Decode(bytes.NewReader(raw))
+	// Top-left is the image (red→), bottom row is padding: the background.
+	if _, g, b, _ := decoded.At(0, 0).RGBA(); g != 0 || b == 0 {
+		t.Fatalf("pixel (0,0) is not the image: %v", decoded.At(0, 0))
+	}
+	if r, g, b, _ := decoded.At(0, 47).RGBA(); r != 0 || g != 0xffff || b != 0 {
+		t.Fatalf("padding pixel is %v, want the green background", decoded.At(0, 47))
+	}
+}
+
+func TestDecode(t *testing.T) {
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 3, 2))); err != nil {
+		t.Fatal(err)
+	}
+	img, err := Decode(&buf)
+	if err != nil || img.Bounds() != image.Rect(0, 0, 3, 2) {
+		t.Fatalf("Decode = %v, %v", img, err)
+	}
+	if _, err := Decode(strings.NewReader("not an image")); err == nil {
+		t.Fatal("garbage decoded")
 	}
 }
