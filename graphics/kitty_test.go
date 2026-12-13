@@ -61,6 +61,26 @@ func TestKittyPlaceholdersEncodePositionAndID(t *testing.T) {
 	}
 }
 
+func TestKittyAlternateIDsComeFromTheEngine(t *testing.T) {
+	// Two images with alternate ids must never share one: kitty would
+	// replace the first image's data with the second's upload.
+	e := newFakeEngine()
+	e.kitty.AlternateIDs = true
+	a := NewKittyImage(e, windowImage())
+	b := NewKittyImage(e, windowImage())
+	if a.id == b.id || a.altID == b.id || a.id == b.altID || a.altID == b.altID || a.id == a.altID {
+		t.Fatalf("ids overlap: a=%d/%d b=%d/%d", a.id, a.altID, b.id, b.altID)
+	}
+	e.kitty.AlternateIDs = false
+	c := NewKittyImage(e, windowImage()) // without the option, no second id is taken
+	if c.altID != 0 || c.id != b.altID+1 {
+		t.Fatalf("c=%d/%d, b=%d/%d", c.id, c.altID, b.id, b.altID)
+	}
+	if id, _ := ID(a); uint64(id) != uint64(a.id) {
+		t.Fatalf("ID() %d, image %d", id, a.id)
+	}
+}
+
 func TestKittyIDHighByteRidesInTheThirdDiacritic(t *testing.T) {
 	cells := kittyPlaceholders(0x01020304, 2, 1)
 	want := []rune{kittyDiacritics[0], kittyDiacritics[0], kittyDiacritics[1]}
@@ -226,6 +246,7 @@ func TestKittyDrawClipsToTheWindow(t *testing.T) {
 	img := NewKittyImage(e, windowImage())
 	img.Resize(10, 10) // 10×3 cells
 	img.Draw(screen.NewWindow(s).Child(15, 8, 5, 2))
+	_ = img
 	for y := 8; y < 10; y++ {
 		for x := 15; x < 20; x++ {
 			if c := s.GetCell(x, y); !c.Placeholder {
@@ -321,8 +342,8 @@ func TestKittyAlternateIDsNeverUploadToTheVisibleID(t *testing.T) {
 		}
 		ids = append(ids, id)
 	}
-	if ids[0] != 2 {
-		t.Fatalf("first id %d: 1 would flip to 0", ids[0])
+	if ids[0] != 1 || ids[1] != 2 {
+		t.Fatalf("ids %v: the pair is the first two engine ids", ids)
 	}
 	// A stale image is deleted when the next re-encode switches away from
 	// the image that replaced it, so the terminal holds at most two.
@@ -336,8 +357,9 @@ func TestKittyAlternateIDsNeverUploadToTheVisibleID(t *testing.T) {
 	}
 	e.control = nil
 	img.Destroy()
-	if len(e.control) != 2 || e.control[0] != kittyDelete(ids[3]) || e.control[1] != kittyDelete(ids[2]) {
-		t.Fatalf("Destroy must delete the visible and the stale image: %q", e.control)
+	// Stale first: it is certainly unreferenced; then the visible one.
+	if len(e.control) != 2 || e.control[0] != kittyDelete(ids[2]) || e.control[1] != kittyDelete(ids[3]) {
+		t.Fatalf("Destroy must delete the stale and the visible image: %q", e.control)
 	}
 }
 

@@ -41,9 +41,13 @@ type KittyOptions struct {
 type KittyImage struct {
 	base
 	opts KittyOptions
-	id   uint32
-	// staleID is the alternate id whose image is still in the terminal
-	// after a re-encode, deleted once the cells no longer name it.
+	id   uint32 // the image the placeholders name
+	// altID is the second id of the pair AlternateIDs uploads to. Both ids
+	// come from the engine, so no other image can be using either of them.
+	altID uint32
+	// staleID is the id whose image is still in the terminal after a
+	// re-encode, deleted once the next re-encode switches away from the
+	// image that replaced it.
 	staleID  uint32
 	uploaded bool
 	transmit []string    // APC chunks of the current image
@@ -53,12 +57,21 @@ type KittyImage struct {
 // NewKittyImageWithOptions is NewKittyImage with transmission options.
 func NewKittyImageWithOptions(e Engine, img image.Image, opts KittyOptions) *KittyImage {
 	k := &KittyImage{base: newBase(e, img), opts: opts}
-	// 0 is no image, and with alternate ids 1 would flip to it.
-	k.id = uint32(k.base.id) & 0xffffffff
-	if k.id == 0 || (opts.AlternateIDs && k.id == 1) {
-		k.id = 2
+	k.id = kittyImageID(k.base.id)
+	if opts.AlternateIDs {
+		k.altID = kittyImageID(e.NextGraphicID())
 	}
 	return k
+}
+
+// kittyImageID narrows an engine id to the 32 bits kitty addresses, and keeps
+// it away from 0, which is "no image".
+func kittyImageID(id uint64) uint32 {
+	v := uint32(id) & 0xffffffff
+	if v == 0 {
+		v = 1
+	}
+	return v
 }
 
 func (k *KittyImage) Protocol() ProtocolType { return ProtocolKitty }
@@ -100,10 +113,13 @@ func (k *KittyImage) transmitOnce(w io.Writer, tmux bool) {
 // cells it drew stay in the screen until the app clears them. An image that
 // was never uploaded has nothing to delete.
 func (k *KittyImage) Destroy() {
+	ids := []uint32{k.staleID}
 	if k.uploaded {
-		k.e.WriteControl(kittyDelete(k.id))
-		if k.staleID != 0 {
-			k.e.WriteControl(kittyDelete(k.staleID))
+		ids = append(ids, k.id)
+	}
+	for _, id := range ids {
+		if id != 0 {
+			k.e.WriteControl(kittyDelete(id))
 		}
 	}
 	k.staleID, k.uploaded = 0, false
@@ -133,8 +149,7 @@ func (k *KittyImage) ResizeTo(opts ResizeOptions, w, h int) {
 		if k.staleID != 0 {
 			k.e.WriteControl(kittyDelete(k.staleID))
 		}
-		k.staleID = k.id
-		k.id ^= 1
+		k.staleID, k.id, k.altID = k.id, k.altID, k.id
 	}
 	// Columns and rows past the diacritic table cannot be placed.
 	k.w, k.h = min(k.w, maxKittyCells), min(k.h, maxKittyCells)
