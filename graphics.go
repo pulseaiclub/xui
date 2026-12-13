@@ -81,6 +81,22 @@ func (vx *XUI) SetImageBackground(c color.NRGBA) {
 	vx.imageBackground, vx.hasImageBackground = c, true
 }
 
+// SetKittyAlternateIDs makes kitty images that NewImage creates upload a
+// re-encoded image under an alternate id, so the displayed one is not
+// dropped while the replacement is transmitted. See graphics.KittyOptions.
+func (vx *XUI) SetKittyAlternateIDs(alternate bool) {
+	vx.mu.Lock()
+	defer vx.mu.Unlock()
+	vx.kittyOpts.AlternateIDs = alternate
+}
+
+// KittyOptions implements graphics.Engine.
+func (vx *XUI) KittyOptions() graphics.KittyOptions {
+	vx.mu.Lock()
+	defer vx.mu.Unlock()
+	return vx.kittyOpts
+}
+
 // ImageBackground implements graphics.Engine.
 func (vx *XUI) ImageBackground() color.NRGBA {
 	vx.mu.Lock()

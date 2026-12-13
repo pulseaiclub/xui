@@ -81,6 +81,7 @@ type XUI struct {
 	cellW, cellH       int
 	imageBackground    color.NRGBA
 	hasImageBackground bool
+	kittyOpts          graphics.KittyOptions
 
 	queryDone chan struct{}
 	winchCh   chan os.Signal

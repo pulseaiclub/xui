@@ -18,6 +18,7 @@ type fakeEngine struct {
 	fontW, fontH int
 	tmux         bool
 	bg           color.NRGBA
+	kitty        KittyOptions
 	ids          uint64
 	placements   []*Placement
 	control      []string
@@ -31,6 +32,7 @@ func (e *fakeEngine) AddPlacement(p *Placement)    { e.placements = append(e.pla
 func (e *fakeEngine) WriteControl(s string)        { e.control = append(e.control, s) }
 func (e *fakeEngine) Tmux() bool                   { return e.tmux }
 func (e *fakeEngine) ImageBackground() color.NRGBA { return e.bg }
+func (e *fakeEngine) KittyOptions() KittyOptions   { return e.kitty }
 
 var _ Engine = (*fakeEngine)(nil)
 
@@ -43,6 +45,19 @@ func renderFrame(t *testing.T, e *fakeEngine, s *screen.Screen, last []*Placemen
 	var buf bytes.Buffer
 	next := ReconcilePlacements(&buf, last, e.placements, false)
 	return next, buf.String()
+}
+
+// noiseImage is incompressible noise, for payloads large enough to chunk.
+func noiseImage(w, h int) *image.NRGBA {
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	seed := uint32(0x9e3779b9)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			seed = seed*1664525 + 1013904223
+			img.SetNRGBA(x, y, color.NRGBA{R: uint8(seed >> 24), G: uint8(seed >> 16), B: uint8(seed >> 8), A: 255})
+		}
+	}
+	return img
 }
 
 // windowImage is a 100×50 gradient: red grows to the right, green down.

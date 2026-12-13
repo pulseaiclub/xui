@@ -28,10 +28,15 @@ type Cell struct {
 	// written to the tty: a space on the trail column clears the whole glyph
 	// in VTE/xterm-class terminals (looks like "missing" CJK with a blank gap).
 	Trail bool
-	// Sixel marks a cell owned by a sixel image placement. The diff engine
-	// never emits these cells and never treats them as row damage, so the
-	// bitmap pixels written by the placement survive cell redraws.
+	// Sixel marks a cell owned by a bitmap image placement (sixel, iTerm2).
+	// The diff engine never emits these cells and never treats them as row
+	// damage, so the bitmap pixels written by the placement survive cell
+	// redraws.
 	Sixel bool
+	// Placeholder marks a cell that is a kitty graphics unicode placeholder.
+	// Its foreground color carries the image id, so the renderer emits that
+	// color exactly, as truecolor, instead of downgrading it to the palette.
+	Placeholder bool
 }
 
 // EmptyCell returns a default blank cell.

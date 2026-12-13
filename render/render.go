@@ -135,7 +135,7 @@ func (r *Renderer) writeCell(buf *bytes.Buffer, x, y int, c cell.Cell) {
 	if !r.styleValid || r.curX != x || r.curY != y {
 		r.moveTo(buf, x, y)
 	}
-	r.writeStyleDiff(buf, c.Style)
+	r.writeStyleDiff(buf, c.Style, c.Placeholder)
 	if !c.Hyperlink.Empty() {
 		writeHyperlink(buf, c.Hyperlink)
 	}
@@ -193,11 +193,17 @@ func (r *Renderer) moveTo(buf *bytes.Buffer, x, y int) {
 	r.curY = y
 }
 
-func (r *Renderer) writeStyleDiff(buf *bytes.Buffer, s cell.Style) {
+// writeStyleDiff emits the SGR that changes the current style to s. With
+// exact, colors are written as they are instead of downgraded to the
+// terminal's color level: a kitty placeholder's foreground is protocol data
+// (the image id), not a color.
+func (r *Renderer) writeStyleDiff(buf *bytes.Buffer, s cell.Style, exact bool) {
 	// Downgrade before compare so currentStyle tracks what was actually
 	// written; distinct RGBs that collapse to one index emit SGR once.
-	s.Fg = s.Fg.Downgrade(r.caps.ColorLevel)
-	s.Bg = s.Bg.Downgrade(r.caps.ColorLevel)
+	if !exact {
+		s.Fg = s.Fg.Downgrade(r.caps.ColorLevel)
+		s.Bg = s.Bg.Downgrade(r.caps.ColorLevel)
+	}
 
 	if r.styleValid && r.currentStyle.Equal(s) {
 		return

@@ -32,6 +32,8 @@ type Engine interface {
 	// ImageBackground is the color transparent pixels are composited onto.
 	// Fully transparent keeps the image's own alpha.
 	ImageBackground() color.NRGBA
+	// KittyOptions configures the images NewKittyImage creates.
+	KittyOptions() KittyOptions
 }
 
 // Placement is a graphics-protocol image drawn outside the cell grid (kitty
@@ -142,9 +144,10 @@ type Image interface {
 	Protocol() ProtocolType
 }
 
-// NewKittyImage renders via the kitty graphics protocol (APC).
+// NewKittyImage renders via the kitty graphics protocol (APC), with the
+// engine's KittyOptions.
 func NewKittyImage(e Engine, img image.Image) *KittyImage {
-	return &KittyImage{bitmapBase{base: newBase(e, img)}}
+	return NewKittyImageWithOptions(e, img, e.KittyOptions())
 }
 
 // NewIterm2Image renders via the iTerm2 inline-image protocol (OSC 1337).
@@ -168,7 +171,7 @@ func NewHalfBlockImage(img image.Image) *HalfBlockImage {
 func ID(img Image) (uint64, bool) {
 	switch img := img.(type) {
 	case *KittyImage:
-		return img.id, true
+		return uint64(img.id), true
 	case *Iterm2Image:
 		return img.id, true
 	case *Sixel:
