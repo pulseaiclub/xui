@@ -82,37 +82,26 @@ A runnable version lives in [`cmd/hello`](cmd/hello): `go run ./cmd/hello`.
 
 The engine is split into five layers:
 
-```
-+-----------------------------------------------------+
-||  Application                                        |
-||  (event loop → set cells / draw images → Render)    |
-+-----------------------------------------------------+
-         |                        |
-         v                        v
-+-------------------+   +-----------------------------+
-|| xui (engine)      |   | screen                      |
-||  - XUI struct     |   |  - double-buffered cell grid|
-||  - Loop            |   |  - Diff → DirtyCell         |
-||  - caps management |   |  - CJK trail tracking       |
-+-------------------+   +-----------------------------+
-         |                        |
-         v                        v
-+-------------------+   +-----------------------------+
-|| render            |   | input                       |
-||  - ANSI encoder   |   |  - byte stream parser       |
-||  - SGR / cursor   |   |  - Key / Mouse / Paste      |
-||  - Sync / alt     |   |  - CapEvent decoder         |
-+-------------------+   +-----------------------------+
-         |                        |
-         v                        v
-+-----------------------------------------------------+
-|| term (TTY abstraction)                              |
-||  - Read / Write / Size / Raw mode                  |
-||  - Unix / BSD / Linux / Windows                    |
-+-----------------------------------------------------+
-```
+```mermaid
+flowchart TD
+    App["Application<br/>event loop → set cells / draw images → Render"]
+    XUI["xui (engine)<br/>XUI struct · Loop · caps management"]
+    Screen["screen<br/>double-buffered cell grid · Diff → DirtyCell · CJK trail tracking"]
+    Render["render<br/>ANSI encoder · SGR / cursor · sync / alt"]
+    Input["input<br/>byte-stream parser · Key / Mouse / Paste · CapEvent decoder"]
+    Term["term (TTY abstraction)<br/>Read / Write / Size / Raw mode · Unix / BSD / Linux / Windows"]
+    Graphics["graphics (peer package)<br/>kitty graphics · sixel · half-block cells · placement diff"]
 
-`graphics` is a peer package: applications hold `graphics.Image` values and draw them into a window, while the engine implements `graphics.Engine` and reconciles image placements on every `Render` (see [Graphics](#graphics)).
+    App --> XUI
+    App --> Screen
+    XUI --> Render
+    Screen --> Render
+    XUI --> Input
+    Render --> Term
+    Input --> Term
+    XUI -. "implements graphics.Engine" .-> Graphics
+    Graphics -. "control writes via term.TTY" .-> Term
+```
 
 | Package | Responsibility |
 |---------|---------------|
@@ -135,43 +124,18 @@ Stage content, then call `vx.Render()` to diff, encode, and present the frame.
 
 ## Data Flow
 
-```
-┌──────────────────────────────────────────────────────┐
-│                        Terminal (TTY)                │
-│  raw bytes from keyboard, mouse, resize, capability replies │
-└──────────────────────────┬───────────────────────────┘
-                           │ term.TTY.Read()
-                           ▼
-┌──────────────────────────────────────────────────────┐
-│  input.Parser.Feed(buf)                              │
-│  - Decodes CSI / OSC / X10 / SGR mouse / bracketed paste │
-│  - Emits Event values (KeyEvent, MouseEvent, PasteEvent, …) │
-└──────────────────────────┬───────────────────────────┘
-                           │ Loop.handle(ev)
-                           ▼
-┌──────────────────────────────────────────────────────┐
-│  Loop                                                │
-│  - Reads on a background goroutine                   │
-│  - CapEvent → vx.applyCap (updates terminal capabilities) │
-│  - Other events → events channel (NextEvent / TryEvent) │
-└──────────────────────────┬───────────────────────────┘
-                           │ application calls:
-                           ▼
-┌──────────────────────────────────────────────────────┐
-│  screen.SetCell(x, y, cell)                          │
-│  - Writes into the back buffer                       │
-│  - Fills CJK continuation columns as trail cells     │
-└──────────────────────────┬───────────────────────────┘
-                           │ application calls:
-                           ▼
-┌──────────────────────────────────────────────────────┐
-│  XUI.Render()                                        │
-│    screen.Diff()  ──►  []cell.DirtyCell              │
-│    renderer.RenderDiff(w, dirty, cursor, …)          │
-│      - Encodes changed cells as ANSI sequences       │
-│      - Skips trail pads to avoid CJK erasure bugs    │
-│      - Writes synchronized frame to term.TTY         │
-└──────────────────────────────────────────────────────┘
+```mermaid
+flowchart TD
+    TTY["Terminal (TTY)<br/>raw bytes from keyboard, mouse, resize, capability replies"]
+    Parser["input.Parser.Feed(buf)<br/>decodes CSI / OSC / X10 / SGR mouse / bracketed paste<br/>emits Event values (KeyEvent, MouseEvent, PasteEvent, …)"]
+    Loop["Loop<br/>reads on a background goroutine<br/>CapEvent → vx.applyCap (updates terminal capabilities)<br/>other events → events channel (NextEvent / TryEvent)"]
+    SetCell["screen.SetCell(x, y, cell)<br/>writes into the back buffer<br/>fills CJK continuation columns as trail cells"]
+    RenderFrame["XUI.Render()<br/>screen.Diff() → []cell.DirtyCell<br/>renderer.RenderDiff(w, dirty, cursor, …)<br/>encodes changed cells as ANSI, moves the cursor, applies style deltas,<br/>skips CJK trail pads, writes the synchronized frame to term.TTY"]
+
+    TTY -->|"term.TTY.Read()"| Parser
+    Parser -->|"Loop.handle(ev)"| Loop
+    Loop -->|"application calls"| SetCell
+    SetCell -->|"application calls"| RenderFrame
 ```
 
 ### Step-by-step walkthrough
