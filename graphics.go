@@ -2,6 +2,7 @@ package xui
 
 import (
 	"image"
+	"slices"
 
 	"github.com/pulseaiclub/xui/graphics"
 )
@@ -45,13 +46,9 @@ func (vx *XUI) RemoveImage(img graphics.Image) {
 	if !ok {
 		return
 	}
-	next := vx.graphicsNext[:0]
-	for _, p := range vx.graphicsNext {
-		if p.ID != id {
-			next = append(next, p)
-		}
-	}
-	vx.graphicsNext = next
+	vx.graphicsNext = slices.DeleteFunc(vx.graphicsNext, func(p *graphics.Placement) bool {
+		return p.ID == id
+	})
 }
 
 // NextGraphicID hands out image ids. Locked: NewImage may be called from a

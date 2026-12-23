@@ -20,12 +20,8 @@ type Screen struct {
 
 // NewScreen creates a screen of the given size.
 func NewScreen(width, height int) *Screen {
-	if width < 1 {
-		width = 1
-	}
-	if height < 1 {
-		height = 1
-	}
+	width = max(width, 1)
+	height = max(height, 1)
 	n := width * height
 	s := &Screen{
 		width:       width,
@@ -48,12 +44,8 @@ func (s *Screen) Size() (width, height int) {
 
 // Resize rebuilds both buffers and marks a full refresh.
 func (s *Screen) Resize(width, height int) {
-	if width < 1 {
-		width = 1
-	}
-	if height < 1 {
-		height = 1
-	}
+	width = max(width, 1)
+	height = max(height, 1)
 	if width == s.width && height == s.height {
 		return
 	}
@@ -211,10 +203,7 @@ func (s *Screen) emitRow(y int) []cell.DirtyCell {
 	out := make([]cell.DirtyCell, 0, s.width)
 	for x := 0; x < s.width; {
 		c := s.back[s.idx(x, y)]
-		step := int(c.Width)
-		if step < 1 {
-			step = 1
-		}
+		step := max(int(c.Width), 1)
 		// Never emit trail pads — see Cell.Trail. Sixel cells are owned by a
 		// graphics placement and must also never reach the tty.
 		if !c.Trail && !c.Sixel {
@@ -237,14 +226,8 @@ func (s *Screen) rowDamaged(y int) bool {
 			x++
 			continue
 		}
-		fw := int(front.Width)
-		if fw < 1 {
-			fw = 1
-		}
-		bw := int(back.Width)
-		if bw < 1 {
-			bw = 1
-		}
+		fw := max(int(front.Width), 1)
+		bw := max(int(back.Width), 1)
 		// Skip walking from a trail column; snap is handled by width steps
 		// from primaries. If we landed here, advance one.
 		if back.Trail && front.Trail && front.Equal(back) {
