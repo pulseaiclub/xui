@@ -1,6 +1,7 @@
 // Package xui is a high-performance terminal UI toolkit with a differential
 // renderer.
 //
-// Import the root package for the engine (XUI / Loop). Widget apps also import
-// components subpackages: components/app, components/layout, components/widget, components/transcript.
+// The root package provides the engine: open a TTY, probe terminal
+// capabilities, run the event loop, and render diffed frames. Applications
+// usually draw through the Window API returned by XUI.Window.
 package xui
